@@ -113,7 +113,7 @@ it starts.
 |---|---|
 | Push to `main` | `latest`, `sha-<short>` |
 | Tag `vX.Y.Z` | `X.Y.Z`, `X.Y` |
-| Pull request | Build and test only |
+| Pull request | `pr-<number>`, `sha-<short>` (for testing before merging) |
 
 Dependencies are pinned in `constraints.txt` so rebuilds don't change library
 versions (which would also break an existing `token.pickle`).
