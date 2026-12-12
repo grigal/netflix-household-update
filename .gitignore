@@ -23,3 +23,9 @@ htmlcov/
 *.sqlite
 *.sqlite3
 metrics/
+
+# Google OAuth client secret and tokens
+creds/
+credentials.json
+token.pickle
+token.json

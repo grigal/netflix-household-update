@@ -16,16 +16,6 @@
       "justMyCode": true
     },
     {
-      "name": "Python: Run Tests",
-      "type": "debugpy",
-      "request": "launch",
-      "program": "${workspaceFolder}/tests/test_concurrent_performance.py",
-      "console": "integratedTerminal",
-      "cwd": "${workspaceFolder}",
-      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
-      "justMyCode": false
-    },
-    {
       "name": "Python: Run Pytest",
       "type": "debugpy",
       "request": "launch",
