@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 import structlog
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -11,6 +12,39 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from .config import Settings
 
 logger = structlog.get_logger(__name__)
+
+# Collects only what is needed to see why the confirmation button was not found.
+# Input values are never read, so no credentials or codes end up in the log.
+_PAGE_SUMMARY_JS = """
+() => {
+    const visible = el => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+    const label = el => (el.innerText || el.getAttribute('aria-label') || '')
+        .replace(/\\s+/g, ' ').trim().slice(0, 80);
+    const all = sel => [...document.querySelectorAll(sel)].filter(visible);
+    return {
+        title: document.title,
+        headings: all('h1, h2, h3').map(label).filter(Boolean).slice(0, 10),
+        buttons: all('button, [role="button"], input[type="submit"]').slice(0, 20).map(el => ({
+            text: el.tagName === 'INPUT' ? el.getAttribute('value') : label(el),
+            data_uia: el.getAttribute('data-uia'),
+            disabled: !!el.disabled,
+        })),
+        inputs: all('input:not([type="hidden"]), select, textarea').slice(0, 10).map(el => ({
+            name: el.getAttribute('name'),
+            type: el.getAttribute('type'),
+            data_uia: el.getAttribute('data-uia'),
+        })),
+        data_uia: [...new Set(all('[data-uia]').map(el => el.getAttribute('data-uia')))].slice(0, 40),
+        text: (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 600),
+    };
+}
+"""
+
+
+def _strip_query(url: str) -> str:
+    """Drop the query string so one-time tokens (nftoken) are not logged."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 class NetflixBrowserAutomation:
@@ -348,9 +382,37 @@ class NetflixBrowserAutomation:
             return True
 
         except Exception as e:
-            logger.error("confirmation_button_not_found_or_click_failed", error=str(e), url=page.url)
+            logger.error(
+                "confirmation_button_not_found_or_click_failed",
+                error=str(e),
+                url=_strip_query(page.url),
+            )
+            await self._log_page_summary(page)
             await self._save_debug_diagnostics(page, "button_not_found")
             return False
+
+    async def _log_page_summary(self, page: Page) -> None:
+        """Log a compact summary of the current page for diagnosing selector changes.
+
+        Lists visible headings, buttons (text + data-uia), input fields (names and
+        types only, never values) and data-uia markers, plus a short text excerpt.
+
+        Args:
+            page: Playwright page
+        """
+        try:
+            summary = await page.evaluate(_PAGE_SUMMARY_JS)
+            logger.error(
+                "confirmation_page_summary",
+                url=_strip_query(page.url),
+                expected_selector=(
+                    f'button[{self.settings.button_search_attr_name}='
+                    f'"{self.settings.button_search_attr_value}"]'
+                ),
+                **summary,
+            )
+        except Exception as e:
+            logger.warning("failed_to_summarize_page", error=str(e))
 
 
 class BrowserPool:
