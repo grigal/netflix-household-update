@@ -1,6 +1,7 @@
 """Browser automation using Playwright."""
 
 import asyncio
+from pathlib import Path
 from typing import Optional
 
 import structlog
@@ -32,10 +33,17 @@ class NetflixBrowserAutomation:
             logger.info("initializing_playwright")
             self.playwright = await async_playwright().start()
 
-            # Launch browser in headless mode
+            # Launch browser in headless mode with stability fixes for Windows
             self.browser = await self.playwright.chromium.launch(
                 headless=True,
-                args=["--no-sandbox", "--disable-gpu"],
+                args=[
+                    "--no-sandbox",
+                    "--disable-gpu",
+                    "--disable-dev-shm-usage",  # Fix shared memory issues
+                    "--disable-setuid-sandbox",
+                    "--disable-software-rasterizer",
+                    "--single-process",  # Prevent multi-process crashes on Windows
+                ],
             )
 
             # Create browser context
@@ -94,19 +102,8 @@ class NetflixBrowserAutomation:
 
             logger.debug("page_loaded", url=page.url)
 
-            # Check for specific Netflix error messages indicating expired/invalid link
-            page_text = await page.locator("body").inner_text()
-            error_messages = [
-                "link has expired",
-                "link is no longer valid",
-                "link has already been used",
-                "request has expired",
-                "unable to process your request"
-            ]
-            if any(msg in page_text.lower() for msg in error_messages):
-                logger.warning("verification_link_appears_expired_or_invalid", url=url)
-                await page.screenshot(path="debug_expired_link.png")
-                logger.info("screenshot_saved", path="debug_expired_link.png")
+            # Check if link is expired (before login)
+            if await self._is_link_expired(page):
                 return False
 
             # Check if we need to login
@@ -120,8 +117,28 @@ class NetflixBrowserAutomation:
                     logger.error("login_failed")
                     return False
 
-                # Wait for redirect after login
-                await page.wait_for_load_state("networkidle", timeout=10000)
+                # Wait for redirect after login - need to wait for URL to change
+                # from login page to the actual verification page
+                try:
+                    # Wait for navigation away from login page
+                    await page.wait_for_url(
+                        lambda u: "/login" not in u,
+                        timeout=10000
+                    )
+                    logger.debug("navigated_away_from_login", url=page.url)
+
+                    # Then wait for page to be fully loaded
+                    await page.wait_for_load_state("networkidle", timeout=10000)
+                    logger.debug("page_fully_loaded", url=page.url)
+
+                except Exception as e:
+                    logger.warning("redirect_wait_timeout", error=str(e), current_url=page.url)
+                    # Continue anyway - might have already redirected
+
+            # Check for expired link before clicking button
+            # (works both after login AND if already authenticated)
+            if await self._is_link_expired(page):
+                return False
 
             # Click the confirmation button
             success = await self._click_confirmation_button(page)
@@ -150,6 +167,32 @@ class NetflixBrowserAutomation:
             if page:
                 await page.close()
 
+    async def _save_debug_diagnostics(self, page: Page, prefix: str) -> None:
+        """Save screenshot and HTML for debugging unhandled errors.
+
+        Args:
+            page: Playwright page
+            prefix: Filename prefix for debug files
+        """
+        try:
+            # Save screenshot
+            screenshot_path = Path("metrics") / f"debug_{prefix}.png"
+            screenshot_path.parent.mkdir(exist_ok=True)
+            await page.screenshot(path=str(screenshot_path))
+            logger.info("screenshot_saved", path=str(screenshot_path))
+
+            # Save HTML
+            html_path = Path("metrics") / f"debug_{prefix}.html"
+            with open(html_path, "w", encoding="utf-8") as f:
+                f.write(await page.content())
+            logger.info("html_saved", path=str(html_path))
+
+            # Log page text sample
+            page_text = await page.locator("body").inner_text()
+            logger.info("page_text_sample", text=page_text[:500])
+        except Exception as e:
+            logger.warning("failed_to_save_diagnostics", error=str(e))
+
     async def _is_login_page(self, page: Page) -> bool:
         """Check if current page is Netflix login page.
 
@@ -165,6 +208,35 @@ class NetflixBrowserAutomation:
             return await email_field.count() > 0
 
         except Exception:
+            return False
+
+    async def _is_link_expired(self, page: Page) -> bool:
+        """Check if verification link is expired or invalid.
+
+        Args:
+            page: Playwright page
+
+        Returns:
+            True if link is expired/invalid
+        """
+        try:
+            page_text = await page.locator("body").inner_text()
+            expired_phrases = [
+                "link has expired",
+                "link is no longer valid",
+                "link has already been used",
+                "request has expired",
+                "unable to process your request"
+            ]
+
+            if any(phrase in page_text.lower() for phrase in expired_phrases):
+                logger.warning("verification_link_expired", reason="expired_or_invalid", url=page.url)
+                return True
+
+            return False
+
+        except Exception as e:
+            logger.error("error_checking_link_expiration", error=str(e), exc_info=True)
             return False
 
     async def _login_to_netflix(self, page: Page) -> bool:
@@ -190,23 +262,39 @@ class NetflixBrowserAutomation:
                 await password_field.wait_for(state="visible", timeout=5000)
             except Exception as e:
                 logger.error("login_form_not_found", error=str(e))
-                # Take screenshot for debugging
-                await page.screenshot(path="debug_login_form_not_found.png")
-                logger.info("screenshot_saved", path="debug_login_form_not_found.png")
+                await self._save_debug_diagnostics(page, "login_form_not_found")
                 return False
 
-            # Fill in credentials
+            # Fill in credentials (with clicks to ensure focus)
+            await email_field.click()
             await email_field.fill(self.settings.netflix_user)
+            await password_field.click()
             await password_field.fill(self.settings.get_netflix_password())
 
-            # Wait for login button to be clickable
-            try:
-                await login_button.wait_for(state="visible", timeout=5000)
-                await login_button.click()
-            except Exception as e:
-                logger.error("login_button_not_clickable", error=str(e))
-                await page.screenshot(path="debug_login_button_error.png")
-                logger.info("screenshot_saved", path="debug_login_button_error.png")
+            # Try multiple button selectors (Netflix may change their structure)
+            button_selectors = [
+                'button[data-uia="sign-in-button"]',  # Current Netflix selector (2025)
+                'button[data-uia="login-submit-button"]',  # Legacy selector
+                'button[type="submit"]',  # Generic submit button
+                'button:has-text("Sign In")',  # Text-based selector
+                '.login-button',  # Class-based selector
+            ]
+
+            login_clicked = False
+            for selector in button_selectors:
+                try:
+                    button = page.locator(selector).first
+                    await button.wait_for(state="visible", timeout=2000)
+                    await button.click()
+                    logger.info("login_button_clicked", selector=selector)
+                    login_clicked = True
+                    break
+                except Exception:
+                    continue
+
+            if not login_clicked:
+                logger.error("no_login_button_found", tried_selectors=button_selectors)
+                await self._save_debug_diagnostics(page, "login_button_not_found")
                 return False
 
             # Wait for navigation or error
@@ -260,11 +348,8 @@ class NetflixBrowserAutomation:
             return True
 
         except Exception as e:
-            logger.error(
-                "confirmation_button_not_found_or_click_failed",
-                error=str(e),
-                exc_info=True,
-            )
+            logger.error("confirmation_button_not_found_or_click_failed", error=str(e), url=page.url)
+            await self._save_debug_diagnostics(page, "button_not_found")
             return False
 
 

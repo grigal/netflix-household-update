@@ -43,12 +43,14 @@ class EmailParser:
         Returns:
             True if sender is authorized
         """
-        sender = msg.get("From", "")
+        sender_raw = msg.get("From", "")
+        # Convert Header object to string if needed
+        sender = str(sender_raw) if sender_raw else ""
 
         # Debug: log all headers
         logger.info("email_headers_debug",
                    from_header=sender,
-                   subject=msg.get("Subject", ""),
+                   subject=str(msg.get("Subject", "")),
                    all_keys=list(msg.keys())[:10])  # First 10 headers
 
         is_authorized = any(authorized in sender for authorized in self.sender_emails)
@@ -119,6 +121,37 @@ class NetflixLinkExtractor:
             link_patterns: List of URL patterns to search for
         """
         self.link_patterns = link_patterns
+
+    def is_link_expired(self, html: str) -> bool:
+        """Check if email contains expired link message.
+
+        Args:
+            html: HTML email content
+
+        Returns:
+            True if link is expired, False otherwise
+        """
+        try:
+            # Check for common expiration messages
+            expiration_phrases = [
+                "this link is no longer valid",
+                "link is no longer valid",
+                "link has expired",
+                "this link has expired",
+                "no longer valid"
+            ]
+
+            html_lower = html.lower()
+            for phrase in expiration_phrases:
+                if phrase in html_lower:
+                    logger.info("expired_link_detected", phrase=phrase)
+                    return True
+
+            return False
+
+        except Exception as e:
+            logger.warning("expiration_check_failed", error=str(e))
+            return False
 
     def extract_verification_link(self, html: str) -> Optional[str]:
         """Extract Netflix verification link from HTML email body.
@@ -211,10 +244,10 @@ class NetflixEmailProcessor:
         """Process raw email and extract verification link.
 
         Args:
-            raw_email: Raw email bytes from IMAP
+            raw_email: Raw email bytes from IMAP/Gmail API
 
         Returns:
-            Verification URL or None if processing failed
+            Verification URL or None if processing failed or link expired
         """
         # Parse email
         msg = self.email_parser.parse_raw_email(raw_email)
@@ -230,6 +263,11 @@ class NetflixEmailProcessor:
         # Extract HTML body
         html = self.email_parser.extract_html_body(msg)
         if not html:
+            return None
+
+        # Check if link is expired (saves browser automation resources)
+        if self.link_extractor.is_link_expired(html):
+            logger.info("skipping_expired_link")
             return None
 
         # Extract verification link

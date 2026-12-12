@@ -7,41 +7,60 @@ allowing for easy mocking and testing without tight coupling.
 from typing import Protocol, AsyncIterator
 
 
-class EmailNotificationProvider(Protocol):
-    """Protocol for email notification monitoring.
+class EmailMonitorProtocol(Protocol):
+    """Protocol for email monitoring with Gmail API.
 
-    Implementations detect when new emails arrive without processing them.
+    Implementations detect new emails and process them to extract verification links.
     """
 
-    async def monitor_idle_notifications(self) -> AsyncIterator[bool]:
-        """Monitor for new email notifications.
+    async def connect(self) -> None:
+        """Establish connection to email service."""
+        ...
+
+    async def disconnect(self) -> None:
+        """Disconnect from email service."""
+        ...
+
+    def stop(self) -> None:
+        """Stop monitoring."""
+        ...
+
+    async def monitor_with_polling(self, poll_interval: int = 3) -> AsyncIterator[str]:
+        """Monitor for new emails using polling.
+
+        Args:
+            poll_interval: Seconds between polls
 
         Yields:
-            True when new emails are detected
+            Email ID when new emails are detected
         """
         ...
 
+    async def process_email_by_id(self, email_id: str) -> str | None:
+        """Process email and extract verification link.
 
-class EmailProcessor(Protocol):
-    """Protocol for email processing.
-
-    Implementations fetch, parse, and extract verification links from emails.
-    """
-
-    async def process_emails(self) -> list[str]:
-        """Process unread emails and extract verification links.
+        Args:
+            email_id: Email ID to process
 
         Returns:
-            List of verification URLs found in emails
+            Verification link if found, None otherwise
         """
         ...
 
 
-class VerificationHandler(Protocol):
-    """Protocol for verification link processing.
+class BrowserPoolProtocol(Protocol):
+    """Protocol for browser automation pool.
 
     Implementations handle the browser automation to verify links.
     """
+
+    async def initialize(self) -> None:
+        """Initialize browser pool."""
+        ...
+
+    async def cleanup(self) -> None:
+        """Clean up browser pool resources."""
+        ...
 
     async def process_link(self, link: str) -> bool:
         """Process a verification link.
@@ -52,24 +71,4 @@ class VerificationHandler(Protocol):
         Returns:
             True if verification succeeded, False otherwise
         """
-        ...
-
-
-class Connectable(Protocol):
-    """Protocol for components that need connection/cleanup lifecycle."""
-
-    async def connect(self) -> None:
-        """Establish connection to external service."""
-        ...
-
-    async def disconnect(self) -> None:
-        """Disconnect from external service."""
-        ...
-
-    async def initialize(self) -> None:
-        """Initialize the component."""
-        ...
-
-    async def cleanup(self) -> None:
-        """Clean up resources."""
         ...

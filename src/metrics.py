@@ -42,14 +42,12 @@ class MetricsCollector:
         self.start_time = time.time()
 
         # Aggregate counters
-        self.idle_detections = 0
         self.emails_processed = 0
         self.links_processed = 0
         self.verifications_success = 0
         self.verifications_failed = 0
 
         # Timing aggregates
-        self.idle_pause_times: list[float] = []
         self.email_fetch_times: list[float] = []
         self.email_parse_times: list[float] = []
         self.verification_times: list[float] = []
@@ -62,7 +60,7 @@ class MetricsCollector:
         """Start tracking an operation.
 
         Args:
-            name: Operation name (e.g., "idle_detection", "email_fetch")
+            name: Operation name (e.g., "email_fetch", "verification")
             **metadata: Additional metadata to attach
 
         Returns:
@@ -75,10 +73,6 @@ class MetricsCollector:
         )
         self.operations.append(op)
         return op
-
-    def record_idle_pause(self, duration: float):
-        """Record how long IDLE was paused."""
-        self.idle_pause_times.append(duration)
 
     def record_email_fetch(self, duration: float):
         """Record email fetch duration."""
@@ -121,7 +115,6 @@ class MetricsCollector:
             },
             "operations": {
                 "total_operations": len(self.operations),
-                "idle_detections": self.idle_detections,
                 "emails_processed": self.emails_processed,
                 "links_processed": self.links_processed,
             },
@@ -134,7 +127,6 @@ class MetricsCollector:
                 ),
             },
             "timing": {
-                "idle_pause": self._get_timing_stats(self.idle_pause_times),
                 "email_fetch": self._get_timing_stats(self.email_fetch_times),
                 "email_parse": self._get_timing_stats(self.email_parse_times),
                 "verification": self._get_timing_stats(self.verification_times),
@@ -194,7 +186,6 @@ class MetricsCollector:
         print(f"\n[RUNTIME] {summary['runtime']['total_seconds']}s ({summary['runtime']['total_minutes']}min)")
 
         print(f"\n[OPERATIONS]")
-        print(f"   - IDLE detections: {summary['operations']['idle_detections']}")
         print(f"   - Emails processed: {summary['operations']['emails_processed']}")
         print(f"   - Links processed: {summary['operations']['links_processed']}")
 
@@ -204,11 +195,6 @@ class MetricsCollector:
         print(f"   - Success rate: {summary['verification_results']['success_rate']}%")
 
         print(f"\n[TIMING ANALYSIS]")
-
-        if summary['timing']['idle_pause']['count'] > 0:
-            t = summary['timing']['idle_pause']
-            print(f"   IDLE Pause Duration:")
-            print(f"      Min: {t['min_seconds']}s | Max: {t['max_seconds']}s | Avg: {t['avg_seconds']}s")
 
         if summary['timing']['email_fetch']['count'] > 0:
             t = summary['timing']['email_fetch']

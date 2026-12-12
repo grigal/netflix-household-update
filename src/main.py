@@ -10,9 +10,9 @@ import structlog
 
 from .browser import BrowserPool
 from .config import Settings, load_settings
-from .email_monitor import EmailMonitor
+from .gmail_monitor import GmailMonitor
 from .metrics import get_metrics
-from .protocols import EmailNotificationProvider, EmailProcessor, VerificationHandler
+from .protocols import EmailMonitorProtocol, BrowserPoolProtocol
 from .timing_report import TimingReportProcessor
 
 logger = structlog.get_logger(__name__)
@@ -24,8 +24,8 @@ class NetflixHouseholdUpdater:
     def __init__(
         self,
         settings: Settings,
-        email_monitor: Optional[EmailNotificationProvider | EmailProcessor] = None,
-        browser_pool: Optional[VerificationHandler] = None,
+        email_monitor: Optional[EmailMonitorProtocol] = None,
+        browser_pool: Optional[BrowserPoolProtocol] = None,
     ):
         """Initialize application with dependency injection.
 
@@ -35,11 +35,15 @@ class NetflixHouseholdUpdater:
             browser_pool: Browser verification component (optional, creates default if None)
         """
         self.settings = settings
-        self.email_monitor = email_monitor or EmailMonitor(settings)
+
+        # Initialize Gmail API monitor
+        self.email_monitor = email_monitor or GmailMonitor(settings)
+
         self.browser_pool = browser_pool or BrowserPool(settings, pool_size=1)
         self._shutdown_event = asyncio.Event()
+        self._worker_tasks: set[asyncio.Task] = set()  # Track all worker tasks
         # Two-queue architecture for maximum parallelism
-        self._email_queue: asyncio.Queue[int] = asyncio.Queue()
+        self._email_queue: asyncio.Queue[str] = asyncio.Queue()
         self._link_queue: asyncio.Queue[str] = asyncio.Queue()
 
     async def initialize(self) -> None:
@@ -62,39 +66,36 @@ class NetflixHouseholdUpdater:
         logger.info("application_cleaned_up")
 
     async def _email_monitoring_loop(self) -> None:
-        """Continuously monitor for new email notifications.
-
-        This loop stays in IDLE mode as much as possible, detecting
-        new emails and queuing their IDs for processing without waiting.
-        """
-        logger.info("starting_email_monitoring_loop")
+        """Continuously monitor for new email notifications using Gmail API polling."""
+        logger.info("starting_email_monitoring_loop", poll_interval=self.settings.gmail_poll_interval_seconds)
         metrics = get_metrics()
-        idle_enter_time = time.time()
+        detection_start_time = time.time()
 
         try:
-            async for email_id in self.email_monitor.monitor_idle_notifications():
+            # Monitor using Gmail API polling
+            async for email_id in self.email_monitor.monitor_with_polling(
+                poll_interval=self.settings.gmail_poll_interval_seconds
+            ):
                 if self._shutdown_event.is_set():
                     break
 
-                # Track IDLE pause duration
-                idle_exit_time = time.time()
-                idle_pause = idle_exit_time - idle_enter_time
-                metrics.record_idle_pause(idle_pause)
-                metrics.idle_detections += 1
+                # Track detection timing
+                detection_time = time.time()
+                time_since_start = detection_time - detection_start_time
 
                 # Queue the email ID for processing (non-blocking)
                 notification_timestamp = time.time()
                 logger.info("email_notification_received",
                            email_id=email_id,
                            notification_timestamp=notification_timestamp,
-                           idle_pause_seconds=round(idle_pause, 3))
+                           time_since_start_seconds=round(time_since_start, 3))
                 await self._email_queue.put(email_id)
 
                 # Track queue depth
                 metrics.record_queue_depth("email", self._email_queue.qsize())
 
-                # Reset idle timer for next iteration
-                idle_enter_time = time.time()
+                # Reset timer for next iteration
+                detection_start_time = time.time()
 
         except asyncio.CancelledError:
             logger.info("email_monitoring_cancelled")
@@ -112,14 +113,11 @@ class NetflixHouseholdUpdater:
         metrics = get_metrics()
 
         try:
-            while not self._shutdown_event.is_set():
-                try:
-                    # Wait for email ID from monitoring loop
-                    email_id = await asyncio.wait_for(
-                        self._email_queue.get(),
-                        timeout=5.0
-                    )
+            while True:  # Loop until cancelled - no polling needed
+                # Wait for email ID from monitoring loop (blocks until available or cancelled)
+                email_id = await self._email_queue.get()
 
+                try:
                     logger.info("processing_email_by_id", email_id=email_id)
                     start_time = time.time()
 
@@ -146,14 +144,13 @@ class NetflixHouseholdUpdater:
                                    duration_seconds=round(duration, 2),
                                    link_found=False)
 
+                finally:
+                    # Always mark task done, even if processing failed
                     self._email_queue.task_done()
-
-                except asyncio.TimeoutError:
-                    # No emails in queue, continue waiting
-                    continue
 
         except asyncio.CancelledError:
             logger.info("email_processing_cancelled")
+            raise  # Re-raise to propagate cancellation
         except Exception as e:
             logger.error("email_processing_error", error=str(e), exc_info=True)
             raise
@@ -168,14 +165,11 @@ class NetflixHouseholdUpdater:
         metrics = get_metrics()
 
         try:
-            while not self._shutdown_event.is_set():
-                try:
-                    # Wait for verification link from email processing loop
-                    link = await asyncio.wait_for(
-                        self._link_queue.get(),
-                        timeout=5.0
-                    )
+            while True:  # Loop until cancelled - no polling needed
+                # Wait for verification link from email processing loop
+                link = await self._link_queue.get()
 
+                try:
                     logger.info("processing_verification_link", link=link)
                     start_time = time.time()
                     success = False
@@ -195,56 +189,64 @@ class NetflixHouseholdUpdater:
                                verification_seconds=round(duration, 2),
                                success=success)
 
+                finally:
+                    # Always mark task done, even if processing failed
                     self._link_queue.task_done()
-
-                except asyncio.TimeoutError:
-                    # No links in queue, continue waiting
-                    continue
 
         except asyncio.CancelledError:
             logger.info("link_processing_cancelled")
+            raise  # Re-raise to propagate cancellation
         except Exception as e:
             logger.error("link_processing_error", error=str(e), exc_info=True)
             raise
 
-    async def run_with_idle(self, link_workers: int = 1) -> None:
-        """Run application using IMAP IDLE with dual-queue concurrent processing.
+    async def run_workers(self, link_workers: int = 1) -> None:
+        """Run application using Gmail API polling with dual-queue concurrent processing.
 
         Args:
             link_workers: Number of concurrent link processing workers (default: 1)
 
         Runs multiple independent loops:
-        1. Email monitoring - stays in IDLE, detects new emails instantly
+        1. Email monitoring - polls Gmail API for new emails
         2. Email processing - fetches emails by ID, extracts links
         3. Link processing - handles browser verification (configurable workers)
 
         This two-queue architecture allows:
-        - IDLE mode stays active (max email detection speed)
+        - Gmail polling runs continuously without blocking
         - Email processing doesn't block link verification
         - Multiple link workers enable parallel verification
         """
-        logger.info("starting_application_with_idle")
+        logger.info("starting_application_with_gmail_polling")
         logger.info("architecture", mode="dual_queue_concurrent_processing",
                    email_queue_workers=1, link_queue_workers=link_workers)
 
         try:
-            workers = [
-                self._email_monitoring_loop(),
-                self._email_processing_loop(),
-            ]
+            # Use TaskGroup for structured concurrency (Python 3.11+)
+            # All tasks are automatically cancelled if any one fails
+            async with asyncio.TaskGroup() as tg:
+                # Create email monitoring task
+                tg.create_task(self._email_monitoring_loop(), name="email_monitor")
 
-            # Add configurable number of link processing workers
-            for i in range(link_workers):
-                workers.append(self._link_processing_loop())
-                logger.debug("started_link_worker", worker_id=i+1)
+                # Create email processing task
+                tg.create_task(self._email_processing_loop(), name="email_processor")
 
-            # Run all workers concurrently
-            await asyncio.gather(*workers)
+                # Create configurable number of link processing workers
+                for i in range(link_workers):
+                    tg.create_task(
+                        self._link_processing_loop(),
+                        name=f"link_processor_{i+1}"
+                    )
+                    logger.debug("started_link_worker", worker_id=i+1)
 
-        except asyncio.CancelledError:
+                # TaskGroup automatically waits for all tasks and handles cancellation
+
+        except* asyncio.CancelledError:
+            # Exception group syntax for handling multiple cancellations
             logger.info("application_cancelled")
-        except Exception as e:
-            logger.error("application_error", error=str(e), exc_info=True)
+        except* Exception as eg:
+            # Handle exception groups from TaskGroup
+            for exc in eg.exceptions:
+                logger.error("worker_error", error=str(exc), exc_info=exc)
             raise
         finally:
             # Print performance metrics
@@ -253,20 +255,30 @@ class NetflixHouseholdUpdater:
             metrics.log_summary()
 
     async def run(self) -> None:
-        """Run application using IDLE mode with dual-queue architecture."""
+        """Run application using Gmail API polling with dual-queue architecture."""
         await self.initialize()
 
         try:
-            logger.info("using_imap_idle_mode")
-            await self.run_with_idle()
+            logger.info("using_gmail_api_polling")
+            await self.run_workers()
 
         finally:
             await self.cleanup()
 
     def shutdown(self) -> None:
-        """Signal shutdown."""
+        """Signal shutdown and cancel all worker tasks.
+
+        Modern approach: cancels tasks directly instead of polling shutdown flags.
+        This provides instant shutdown response.
+        """
         logger.info("shutdown_requested")
         self._shutdown_event.set()
+
+        # Cancel all worker tasks for instant shutdown
+        for task in self._worker_tasks:
+            if not task.done():
+                task.cancel()
+                logger.debug("cancelled_worker_task", task_name=task.get_name())
 
 
 def setup_logging(settings: Settings) -> None:
@@ -315,8 +327,8 @@ async def async_main() -> None:
     logger.info(
         "netflix_household_updater_starting",
         version="2.0.0",
-        imap_server=settings.imap_server,
-        mailbox=settings.mailbox_name,
+        email_monitor_mode="gmail_api",
+        poll_interval_seconds=settings.gmail_poll_interval_seconds,
     )
 
     app = NetflixHouseholdUpdater(settings)
