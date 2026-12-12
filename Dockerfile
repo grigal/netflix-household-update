@@ -1,12 +1,14 @@
-FROM python:3.11-slim
+FROM python:3.11.14-slim
 
 WORKDIR /app
 
 RUN mkdir -p /app/metrics /app/creds
 
-COPY pyproject.toml ./
+# constraints.txt pins every dependency to the versions shipped in 2.0-pre, so
+# rebuilds don't drift (a newer google-auth can't read the existing token.pickle).
+COPY pyproject.toml constraints.txt ./
 COPY src/ ./src/
-RUN pip install --no-cache-dir .
+RUN pip install --no-cache-dir -c constraints.txt .
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 RUN mkdir -p /ms-playwright && \
