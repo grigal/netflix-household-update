@@ -16,7 +16,7 @@ from tenacity import (
 
 from .config import Settings
 from .gmail_auth import GmailAuthenticator
-from .parsers import NetflixEmailProcessor
+from .parsers import NetflixEmailProcessor, redact_url
 
 logger = structlog.get_logger(__name__)
 
@@ -498,7 +498,7 @@ class GmailMonitor:
             link = self.email_processor.process_email(raw_email)
 
             if link:
-                logger.info("verification_link_found", message_id=message_id, link=link)
+                logger.info("verification_link_found", message_id=message_id, link=redact_url(link))
                 await self.mark_email_as_processed(message_id)
                 return link
             else:

@@ -4,12 +4,18 @@ import email
 import re
 from email.message import Message
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import structlog
 from bs4 import BeautifulSoup
 
 logger = structlog.get_logger(__name__)
+
+
+def redact_url(url: str) -> str:
+    """Drop the query string so one-time tokens (nftoken) are not logged."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 class EmailParser:
@@ -176,7 +182,7 @@ class NetflixLinkExtractor:
                     if pattern in href:
                         verified_url = self._validate_and_clean_url(href)
                         if verified_url:
-                            logger.info("netflix_link_extracted", url=verified_url)
+                            logger.info("netflix_link_extracted", url=redact_url(verified_url))
                             return verified_url
 
             logger.error("no_netflix_link_found_in_html")

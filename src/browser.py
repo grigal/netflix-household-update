@@ -3,13 +3,13 @@
 import asyncio
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
 
 import structlog
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from .config import Settings
+from .parsers import redact_url
 
 logger = structlog.get_logger(__name__)
 
@@ -39,12 +39,6 @@ _PAGE_SUMMARY_JS = """
     };
 }
 """
-
-
-def _strip_query(url: str) -> str:
-    """Drop the query string so one-time tokens (nftoken) are not logged."""
-    parts = urlsplit(url)
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
 class NetflixBrowserAutomation:
@@ -129,7 +123,7 @@ class NetflixBrowserAutomation:
         step_start = time.time()
 
         try:
-            logger.info("processing_verification_link", url=url)
+            logger.info("processing_verification_link", url=redact_url(url))
 
             page = await self.context.new_page()
             await page.goto(url, wait_until="networkidle", timeout=30000)
@@ -181,7 +175,7 @@ class NetflixBrowserAutomation:
             total_time = time.time() - step_start
             logger.info(
                 "browser_verification_completed",
-                url=url,
+                url=redact_url(url),
                 duration_seconds=round(total_time, 2),
                 success=success
             )
@@ -191,7 +185,7 @@ class NetflixBrowserAutomation:
         except Exception as e:
             logger.error(
                 "verification_link_processing_failed",
-                url=url,
+                url=redact_url(url),
                 error=str(e),
                 exc_info=True,
             )
@@ -385,7 +379,7 @@ class NetflixBrowserAutomation:
             logger.error(
                 "confirmation_button_not_found_or_click_failed",
                 error=str(e),
-                url=_strip_query(page.url),
+                url=redact_url(page.url),
             )
             await self._log_page_summary(page)
             await self._save_debug_diagnostics(page, "button_not_found")
@@ -404,7 +398,7 @@ class NetflixBrowserAutomation:
             summary = await page.evaluate(_PAGE_SUMMARY_JS)
             logger.error(
                 "confirmation_page_summary",
-                url=_strip_query(page.url),
+                url=redact_url(page.url),
                 expected_selector=(
                     f'button[{self.settings.button_search_attr_name}='
                     f'"{self.settings.button_search_attr_value}"]'

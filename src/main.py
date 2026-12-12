@@ -12,6 +12,7 @@ from .browser import BrowserPool
 from .config import Settings, load_settings
 from .gmail_monitor import GmailMonitor
 from .metrics import get_metrics
+from .parsers import redact_url
 from .protocols import EmailMonitorProtocol, BrowserPoolProtocol
 from .timing_report import TimingReportProcessor
 
@@ -133,7 +134,7 @@ class NetflixHouseholdUpdater:
                         await self._link_queue.put(link)
                         logger.info("link_extracted_from_email",
                                    email_id=email_id,
-                                   link=link,
+                                   link=redact_url(link),
                                    email_processing_seconds=round(duration, 2))
 
                         # Track link queue depth
@@ -170,21 +171,21 @@ class NetflixHouseholdUpdater:
                 link = await self._link_queue.get()
 
                 try:
-                    logger.info("processing_verification_link", link=link)
+                    logger.info("processing_verification_link", link=redact_url(link))
                     start_time = time.time()
                     success = False
 
                     try:
                         success = await self.browser_pool.process_link(link)
                     except Exception as e:
-                        logger.error("link_processing_failed", link=link, error=str(e), exc_info=True)
+                        logger.error("link_processing_failed", link=redact_url(link), error=str(e), exc_info=True)
 
                     # Track timing and result
                     duration = time.time() - start_time
                     verification_timestamp = time.time()
                     metrics.record_verification(duration, success)
                     logger.info("end_to_end_verification_completed",
-                               link=link,
+                               link=redact_url(link),
                                verification_timestamp=verification_timestamp,
                                verification_seconds=round(duration, 2),
                                success=success)
