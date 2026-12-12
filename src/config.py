@@ -1,7 +1,7 @@
 """Configuration management using Pydantic settings."""
 
 import logging
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -66,6 +66,20 @@ class Settings(BaseSettings):
         description="HTML attribute value for confirmation button",
     )
 
+    # Temporary access codes ("Your Netflix temporary access code" emails)
+    travel_link_patterns: list[str] = Field(
+        default=["www.netflix.com/account/travel/verify"],
+        description="URL patterns of the 'Get Code' link in access code emails",
+    )
+    travel_code_selector: str = Field(
+        default='[data-uia="travel-verification-otp"]',
+        description="CSS selector of the element showing the access code",
+    )
+    slack_webhook_url: Optional[SecretStr] = Field(
+        default=None,
+        description="Slack incoming webhook that receives access codes",
+    )
+
     @field_validator("netflix_user")
     @classmethod
     def validate_not_empty(cls, v: str) -> str:
@@ -106,6 +120,7 @@ def load_settings() -> Settings:
             sender_emails=settings.sender_emails,
             netflix_link_patterns=settings.netflix_link_patterns,
             move_emails=settings.move_emails_to_mailbox,
+            slack_configured=settings.slack_webhook_url is not None,
         )
 
         return settings

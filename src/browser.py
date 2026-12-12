@@ -1,8 +1,11 @@
 """Browser automation using Playwright."""
 
 import asyncio
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 import structlog
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -39,6 +42,17 @@ _PAGE_SUMMARY_JS = """
     };
 }
 """
+
+
+_CODE_RE = re.compile(r"\d{4,8}")
+
+
+@dataclass(frozen=True)
+class TravelCodeResult:
+    """Outcome of opening a temporary access code link."""
+
+    code: Optional[str] = None
+    error: Optional[str] = None  # link_expired, login_failed, code_not_found, browser_error
 
 
 class NetflixBrowserAutomation:
@@ -126,46 +140,7 @@ class NetflixBrowserAutomation:
             logger.info("processing_verification_link", url=redact_url(url))
 
             page = await self.context.new_page()
-            await page.goto(url, wait_until="networkidle", timeout=30000)
-
-            logger.debug("page_loaded", url=page.url)
-
-            # Check if link is expired (before login)
-            if await self._is_link_expired(page):
-                return False
-
-            # Check if we need to login
-            login_needed = await self._is_login_page(page)
-
-            if login_needed:
-                logger.info("login_required")
-                success = await self._login_to_netflix(page)
-
-                if not success:
-                    logger.error("login_failed")
-                    return False
-
-                # Wait for redirect after login - need to wait for URL to change
-                # from login page to the actual verification page
-                try:
-                    # Wait for navigation away from login page
-                    await page.wait_for_url(
-                        lambda u: "/login" not in u,
-                        timeout=10000
-                    )
-                    logger.debug("navigated_away_from_login", url=page.url)
-
-                    # Then wait for page to be fully loaded
-                    await page.wait_for_load_state("networkidle", timeout=10000)
-                    logger.debug("page_fully_loaded", url=page.url)
-
-                except Exception as e:
-                    logger.warning("redirect_wait_timeout", error=str(e), current_url=page.url)
-                    # Continue anyway - might have already redirected
-
-            # Check for expired link before clicking button
-            # (works both after login AND if already authenticated)
-            if await self._is_link_expired(page):
+            if await self._open_link(page, url):
                 return False
 
             # Click the confirmation button
@@ -194,6 +169,133 @@ class NetflixBrowserAutomation:
         finally:
             if page:
                 await page.close()
+
+    async def get_travel_code(self, url: str) -> TravelCodeResult:
+        """Open a temporary access code link and read the code it shows.
+
+        Args:
+            url: "Get Code" URL from the access code email
+
+        Returns:
+            TravelCodeResult with the code, or with the reason it couldn't be read
+        """
+        if not self.context:
+            raise RuntimeError("Browser not initialized")
+
+        page: Optional[Page] = None
+
+        try:
+            logger.info("fetching_travel_code", url=redact_url(url))
+
+            page = await self.context.new_page()
+            failure = await self._open_link(page, url)
+            if failure:
+                return TravelCodeResult(error=failure)
+
+            code = await self._read_travel_code(page)
+            if code:
+                # The code itself goes to Slack only, never to the log
+                logger.info("travel_code_found")
+                return TravelCodeResult(code=code)
+
+            logger.error("travel_code_not_found", url=redact_url(page.url))
+            await self._log_page_summary(
+                page,
+                event="travel_code_page_summary",
+                expected_selector=self.settings.travel_code_selector,
+            )
+            await self._save_debug_diagnostics(page, "travel_code_not_found")
+            return TravelCodeResult(error="code_not_found")
+
+        except Exception as e:
+            logger.error(
+                "travel_code_fetch_failed",
+                url=redact_url(url),
+                error=str(e),
+                exc_info=True,
+            )
+            return TravelCodeResult(error="browser_error")
+
+        finally:
+            if page:
+                await page.close()
+
+    async def _open_link(self, page: Page, url: str) -> Optional[str]:
+        """Open a Netflix email link, logging in first if Netflix asks for it.
+
+        Args:
+            page: Playwright page
+            url: Link from the email
+
+        Returns:
+            None when the link's page is showing, otherwise the reason it isn't
+            ("link_expired" or "login_failed")
+        """
+        await page.goto(url, wait_until="networkidle", timeout=30000)
+        logger.debug("page_loaded", url=redact_url(page.url))
+
+        # Check if link is expired (before login)
+        if await self._is_link_expired(page):
+            return "link_expired"
+
+        if await self._is_login_page(page):
+            logger.info("login_required")
+            if not await self._login_to_netflix(page):
+                logger.error("login_failed")
+                return "login_failed"
+
+            # Wait for redirect after login - need to wait for URL to change
+            # from login page to the actual verification page
+            try:
+                await page.wait_for_url(lambda u: "/login" not in u, timeout=10000)
+                await page.wait_for_load_state("networkidle", timeout=10000)
+                logger.debug("navigated_away_from_login", url=redact_url(page.url))
+            except Exception as e:
+                logger.warning("redirect_wait_timeout", error=str(e), current_url=redact_url(page.url))
+                # Continue anyway - might have already redirected
+
+            # Netflix can land on /browse after login instead of going back to the link
+            if urlsplit(page.url).path != urlsplit(url).path:
+                logger.info("returning_to_link_after_login", landed_on=redact_url(page.url))
+                await page.goto(url, wait_until="networkidle", timeout=30000)
+
+        # Check again: works both after login AND if already authenticated
+        if await self._is_link_expired(page):
+            return "link_expired"
+
+        return None
+
+    async def _read_travel_code(self, page: Page) -> Optional[str]:
+        """Read the access code from the travel verification page.
+
+        Args:
+            page: Playwright page showing the code
+
+        Returns:
+            The code, or None if it isn't on the page
+        """
+        try:
+            element = page.locator(self.settings.travel_code_selector).first
+            await element.wait_for(state="visible", timeout=10000)
+            text = (await element.inner_text()).strip()
+            if _CODE_RE.fullmatch(text):
+                return text
+            logger.warning("travel_code_unexpected_format", length=len(text))
+        except Exception as e:
+            logger.warning("travel_code_selector_missed", error=str(e))
+
+        # Fallback: a standalone 4-8 digit number inside the verification panel
+        try:
+            panel = page.locator('[data-uia="travel-verification"]').first
+            if await panel.count():
+                match = re.search(r"\b\d{4,8}\b", await panel.inner_text())
+                if match:
+                    logger.info("travel_code_found_by_fallback")
+                    return match.group(0)
+        except Exception as e:
+            logger.warning("travel_code_fallback_failed", error=str(e))
+
+        return None
 
     async def _save_debug_diagnostics(self, page: Page, prefix: str) -> None:
         """Save screenshot and HTML for debugging unhandled errors.
@@ -385,7 +487,12 @@ class NetflixBrowserAutomation:
             await self._save_debug_diagnostics(page, "button_not_found")
             return False
 
-    async def _log_page_summary(self, page: Page) -> None:
+    async def _log_page_summary(
+        self,
+        page: Page,
+        event: str = "confirmation_page_summary",
+        expected_selector: Optional[str] = None,
+    ) -> None:
         """Log a compact summary of the current page for diagnosing selector changes.
 
         Lists visible headings, buttons (text + data-uia), input fields (names and
@@ -393,13 +500,16 @@ class NetflixBrowserAutomation:
 
         Args:
             page: Playwright page
+            event: Log event name
+            expected_selector: Selector that was looked for (defaults to the
+                confirmation button)
         """
         try:
             summary = await page.evaluate(_PAGE_SUMMARY_JS)
             logger.error(
-                "confirmation_page_summary",
+                event,
                 url=redact_url(page.url),
-                expected_selector=(
+                expected_selector=expected_selector or (
                     f'button[{self.settings.button_search_attr_name}='
                     f'"{self.settings.button_search_attr_value}"]'
                 ),
@@ -465,3 +575,21 @@ class BrowserPool:
 
             result = await browser.process_verification_link(url)
             return result
+
+    async def get_travel_code(self, url: str) -> TravelCodeResult:
+        """Read a temporary access code using an available browser from the pool.
+
+        Args:
+            url: "Get Code" URL from the access code email
+
+        Returns:
+            TravelCodeResult with the code or the failure reason
+        """
+        async with self._semaphore:
+            browser = self.browsers[0] if self.browsers else None
+
+            if not browser:
+                logger.error("no_browser_available")
+                return TravelCodeResult(error="browser_error")
+
+            return await browser.get_travel_code(url)

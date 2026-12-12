@@ -16,7 +16,7 @@ from tenacity import (
 
 from .config import Settings
 from .gmail_auth import GmailAuthenticator
-from .parsers import NetflixEmailProcessor, redact_url
+from .parsers import NetflixEmailProcessor, NetflixRequest, redact_url
 
 logger = structlog.get_logger(__name__)
 
@@ -101,6 +101,7 @@ class GmailMonitor:
         self.email_processor = NetflixEmailProcessor(
             sender_emails=settings.sender_emails,
             link_patterns=settings.netflix_link_patterns,
+            travel_link_patterns=settings.travel_link_patterns,
         )
         self._last_message_id: Optional[str] = None
         self._running = False
@@ -476,14 +477,17 @@ class GmailMonitor:
             logger.error("label_operation_error", error=str(e), exc_info=True)
             return None
 
-    async def process_email_by_id(self, message_id: str) -> Optional[str]:
-        """Process email and extract verification link.
+    async def process_email_by_id(self, message_id: str) -> Optional[NetflixRequest]:
+        """Process email and turn it into a request with a link to open.
+
+        Emails the updater doesn't handle (other Netflix notifications) are left
+        unread and unlabelled so they still show up in the inbox.
 
         Args:
             message_id: Gmail message ID
 
         Returns:
-            Verification link if found, None otherwise
+            NetflixRequest with a link, or None if there is nothing to open
         """
         logger.info("processing_email_by_id", message_id=message_id)
 
@@ -495,17 +499,26 @@ class GmailMonitor:
         _, raw_email = email_data
 
         try:
-            link = self.email_processor.process_email(raw_email)
+            request = self.email_processor.parse_request(raw_email)
 
-            if link:
-                logger.info("verification_link_found", message_id=message_id, link=redact_url(link))
-                await self.mark_email_as_processed(message_id)
-                return link
-            else:
-                logger.info("no_link_in_email", message_id=message_id)
-                # Mark email as processed even if no link found, to prevent re-processing
-                await self.mark_email_as_processed(message_id)
+            if request is None:
+                logger.info("email_not_handled_left_unread", message_id=message_id)
                 return None
+
+            # Mark handled emails as processed even without a link, to prevent re-processing
+            await self.mark_email_as_processed(message_id)
+
+            if request.link:
+                logger.info(
+                    "verification_link_found",
+                    message_id=message_id,
+                    kind=request.kind.value,
+                    link=redact_url(request.link),
+                )
+                return request
+
+            logger.info("no_link_in_email", message_id=message_id, kind=request.kind.value)
+            return None
 
         except Exception as e:
             logger.error("email_processing_failed", message_id=message_id, error=str(e), exc_info=True)

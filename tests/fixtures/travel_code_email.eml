@@ -1,0 +1,40 @@
+Date: Sat, 12 Dec 2026 18:56:33 +0000
+From: Netflix <info@account.netflix.com>
+To: user@example.com
+Subject: Your Netflix temporary access code
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="----=_Part_1"
+
+------=_Part_1
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+Your temporary access code
+
+Hi Monika,
+
+Get Code
+[https://www.netflix.com/account/travel/verify?nftoken=3DFAKETOKEN&message=
+Guid=3Dguid-1]
+
+* Link expires after 15 minutes.
+------=_Part_1
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><table><tbody><tr><td align=3D"left" class=3D"copy h2 content-=
+padding">Your temporary access code</td></tr>
+<tr><td align=3D"left" class=3D"copy p content-padding">Hi <span class=3D"=
+break-word">Monika</span>,</td></tr>
+<tr><td align=3D"left" class=3D"copy p none" style=3D"font-weight: 400;">R=
+equested by Monika from a <b style=3D"font-weight: 700;">Apple iPhone 17</=
+b> at December 12th, 8:56 PM GMT+2</td></tr>
+<tr><td class=3D"body-standard-heavy button-td" align=3D"center"><a class=
+=3D"body-standard-heavy" href=3D"https://www.netflix.com/account/travel/ver=
+ify?nftoken=3DFAKETOKEN&amp;messageGuid=3Dguid-1">Get Code</a></td></tr>
+<tr><td class=3D"copy p2">* Link expires after 15 minutes.</td></tr>
+<tr><td class=3D"copy p content-padding">If you don&#x27;t know who this wa=
+s, <a href=3D"https://www.netflix.com/ManageAccountAccess?lkid=3DURL_MANAG=
+E_ACCOUNT_ACCESS&amp;nftoken=3DOTHERTOKEN">sign out of all devices</a>.</t=
+d></tr></tbody></table></body></html>
+------=_Part_1--

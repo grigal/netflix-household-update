@@ -4,7 +4,11 @@ These protocols define the interfaces that components must implement,
 allowing for easy mocking and testing without tight coupling.
 """
 
-from typing import Protocol, AsyncIterator
+from typing import TYPE_CHECKING, AsyncIterator, Protocol
+
+if TYPE_CHECKING:
+    from .browser import TravelCodeResult
+    from .parsers import NetflixRequest
 
 
 class EmailMonitorProtocol(Protocol):
@@ -36,14 +40,14 @@ class EmailMonitorProtocol(Protocol):
         """
         ...
 
-    async def process_email_by_id(self, email_id: str) -> str | None:
-        """Process email and extract verification link.
+    async def process_email_by_id(self, email_id: str) -> "NetflixRequest | None":
+        """Process email and turn it into a request with a link to open.
 
         Args:
             email_id: Email ID to process
 
         Returns:
-            Verification link if found, None otherwise
+            NetflixRequest if there is a link to open, None otherwise
         """
         ...
 
@@ -70,5 +74,31 @@ class BrowserPoolProtocol(Protocol):
 
         Returns:
             True if verification succeeded, False otherwise
+        """
+        ...
+
+    async def get_travel_code(self, link: str) -> "TravelCodeResult":
+        """Open a temporary access code link and read the code.
+
+        Args:
+            link: "Get Code" URL from the access code email
+
+        Returns:
+            TravelCodeResult with the code or the failure reason
+        """
+        ...
+
+
+class NotifierProtocol(Protocol):
+    """Protocol for sending messages (Slack)."""
+
+    async def send(self, text: str) -> bool:
+        """Send a message.
+
+        Args:
+            text: Message text
+
+        Returns:
+            True if the message was delivered
         """
         ...
