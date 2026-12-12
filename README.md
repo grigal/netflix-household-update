@@ -1,107 +1,122 @@
 # Netflix Household Updater
 
-*Netflix Location Updater* is an easy to use python script to automatically fetch the location update 
-Email from an Email mailbox and click the confirmation link in it.
-Script can easily run on a Raspberry Pi. There is also support to run it on Docker.
+Confirms Netflix "Update your Netflix Household" requests automatically. It polls
+Gmail through the Gmail API for the household email, extracts the verification
+link, and clicks the confirmation button in headless Chromium (Playwright).
 
-## Features
+## How it works
 
-- Automatically polling of Email mailbox for given polling intervall
-- Netflix Email fetching and automatically household confirmation
-- Moving the Netflix Email into a separate subfolder of mailbox
-- Logging file with info and error messages
+1. Every `GMAIL_POLL_INTERVAL_SECONDS` (default 3 s) it lists unread mail from
+   `info@account.netflix.com`.
+2. Emails with the subject `Important: How to update your Netflix Household` are
+   parsed for the `update-primary-location` / `set-primary` link. The email is
+   marked read and labelled `Netflix`; other emails from the sender are marked
+   read and skipped.
+3. The link is opened in Chromium, Netflix login is done if asked for, and the
+   `button[data-uia="set-primary-location-action"]` button is clicked.
+4. If the button is missing, a short page summary (title, headings, buttons,
+   `data-uia` values, first 600 characters of text) is logged as
+   `confirmation_page_summary`, and a screenshot + HTML are saved to `metrics/`.
 
-## Quickstart
+Links are logged without their query string, so the one-time `nftoken` never
+appears in logs.
 
-Basic installation instruction
+## Setup
 
-### Installation
+### 1. Google OAuth credentials
 
-To install all dependencies, simply install the requirements first:
+1. In [Google Cloud Console](https://console.cloud.google.com/apis/credentials),
+   enable the Gmail API and create an **OAuth client ID** of type **Desktop app**.
+2. Download it as `creds/credentials.json`.
+3. On the OAuth consent screen, set the app to **In production**. In "Testing"
+   the refresh token expires after 7 days and the updater stops working.
 
-    python -m pip install -r requirements.txt
+### 2. Create `token.pickle` (once, on a machine with a browser)
 
-### Usage
-
-Make sure to add required credential to your environment variables correct parameters for the Email mailbox, first!
-The options for the variables are:
-Required:
-- `IMAP_SERVER` - The IMAP server from which to poll Netflix emails. (e.g. `imap.gmail.com`) 
-- `IMAP_USER` - The login username for your IMAP server 
-- `IMAP_PASS` - The login passsword for your IMAP server (for gmail, you might need to create an "App Password")
-- `NETFLIX_USER` - The login username for your Netflix account
-- `NETFLIX_PASS` - The login password for your Netflix password
-  
-  Optional:
-- `POLLING_TIME_IN_SECONDS` - (Default: 2) - Frequency in seconds on how often to check for Netflix emails in the specified mailbox.
-- `IMAP_PORT` - (Default: 993) - The port for your IMAP server.
-- `MAILBOX_NAME` - (Default: INBOX) - The mailbox folder name from which to poll Netflix emails
-- `MoveEmailsToMailbox` - (Default: True) - Enables moving confirmed/processed Netlix emails to a separate mail folder
-- `MoveToMailboxName` - (Default: Netflix) - If the option above is enabled, this specifies the folder name where to move the processed emails.
-
-To run the script, simply execute the following command:
-
-    python netflix_household_update.py
-
-The script will run in an infinite loop and polls the Email mailbox with the default polling time of 2 seconds.
-The script can be aborted by pressing **Ctrl+C**
-
-### Installation on Raspberry Pi
-
-To start the script at the startup of Raspberry Pi, crontab can be used. 
-For the following commands, it is assumed that the default user *pi* exists. If not, replace the username with the correct one'
-The easiest way ist to use SSH connection and execute the following commands:
-
-    cd /home/pi
-    git clone https://github.com/f1shl/netflix-household-update.git
-    cd netflix-household-update
-    python -m venv .venv
-    .venv/bin/pip install -r requirements.txt
-
-Now update all the parameters in the config.ini with your own Email provider data.
-Start the script and check if it runs without errors.
-If everything works, break with **CTRL+C**
-
-Edit crontab:
-
-    crontab -e
-
-Select nano as editor. Go to the end of the file and add the following line:
-
-    @reboot /home/pi/netflix-household-update/netflix-household-update-launcher.sh &
-
-Save with **CTRL+X**, **Y** and finally press **Return**
-Now restart the Raspberry Pi:
-
-    sudo reboot
-
-The script should now be started after each startup and runs in an infinite loop.
-
-### Launch on Docker
-First, you need to build the container using:
-`docker build -t [docker-image-name]:latest .`
-
-docker run --name [docker-container-name] \
-            -e IMAP_SERVER=[imap-server] \
-            -e IMAP_USER=[imap-user] \
-            -e IMAP_PASS=[imap-password] \
-            -e NETFLIX_USER=[netflix-username] \
-            -e NETFLIX_PASS=[netflix-passsword] \
-            [docker-image-name]:latest
-
-Or run in with Docker-Compose:
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -c constraints.txt -e .
+playwright install chromium
+NETFLIX_USER=you@example.com NETFLIX_PASS=... python -m src.main
 ```
-version: '3.8'
 
+A browser window opens for the Google sign-in, and `creds/token.pickle` is
+written. Stop the app afterwards.
+
+The pickle is tied to the installed `google-auth` version. If you create it with
+different library versions than the image, convert it inside the image instead:
+save the credentials with `creds.to_json()` and re-pickle them there with
+`Credentials.from_authorized_user_file(...)`.
+
+### 3. Run with Docker
+
+```yaml
 services:
-    netflix-updater:
-      container_name: netflix-updater
-      image: [docker-image-name]:latest
-      restart: unless-stopped
-      environment:
-        - IMAP_SERVER=[imap-server]
-        - IMAP_USER=[imap-user]
-        - IMAP_PASS=[imap-password]
-        - NETFLIX_USER=[netflix-username]
-        - NETFLIX_PASS=[netflix-passsword]
+  netflix-updater:
+    image: ghcr.io/grigal/netflix-updater:latest
+    restart: unless-stopped
+    environment:
+      - NETFLIX_USER=you@example.com
+      - NETFLIX_PASS=your_netflix_password
+    volumes:
+      - ./creds:/app/creds        # credentials.json + token.pickle, writable by uid 1000 (token refresh)
+      - ./metrics:/app/metrics    # optional: debug screenshots and timing reports
 ```
+
+The container cannot do the browser sign-in, so `token.pickle` must exist before
+it starts.
+
+## Configuration
+
+| Variable | Default | |
+|---|---|---|
+| `NETFLIX_USER` | required | Netflix account email |
+| `NETFLIX_PASS` | required | Netflix password (used only if Netflix asks to log in) |
+| `GMAIL_POLL_INTERVAL_SECONDS` | `3` | 1–60 |
+| `MOVE_EMAILS_TO_MAILBOX` | `true` | Label processed emails |
+| `MOVE_TO_MAILBOX_NAME` | `Netflix` | Gmail label to apply |
+| `SENDER_EMAILS` | `["info@account.netflix.com"]` | JSON list |
+| `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `set-primary-location-action` | Confirmation button selector |
+| `CREDENTIALS_PATH` / `TOKEN_PATH` | `creds/credentials.json` / `creds/token.pickle` | |
+| `LOG_LEVEL` | `INFO` | |
+| `GMAIL_DISABLE_SSL_VERIFY` | `false` | Debugging only |
+
+## Images and releases
+
+`.github/workflows/docker.yml` runs the tests, builds the image, smoke-tests it
+(`scripts/smoke_test.py`) and pushes to `ghcr.io/grigal/netflix-updater`:
+
+| Event | Tags |
+|---|---|
+| Push to `main` | `latest`, `sha-<short>` |
+| Tag `vX.Y.Z` | `X.Y.Z`, `X.Y` |
+| Pull request | Build and test only |
+
+Dependencies are pinned in `constraints.txt` so rebuilds don't change library
+versions (which would also break an existing `token.pickle`).
+
+## Development
+
+```bash
+pip install -c constraints.txt -e '.[dev]'
+pytest
+```
+
+See [tests/README.md](tests/README.md).
+
+## Troubleshooting
+
+- **Nothing happens when the email arrives:** only *unread* mail is checked, so
+  opening the email first makes the updater skip it. Look for
+  `email_filtered_by_subject` if Netflix changed the subject.
+- **`confirmation_page_summary` in the logs:** the button wasn't found. The
+  summary's `buttons` / `data_uia` show what the page offered; adjust
+  `BUTTON_SEARCH_ATTR_VALUE` if Netflix renamed it.
+- **`No module named 'google.auth...'` on startup:** `token.pickle` was created
+  with a different `google-auth` version; see setup step 2.
+- **`invalid_grant`:** the refresh token expired or was revoked. Recreate
+  `token.pickle` (and check the consent screen is "In production").
+
+## License
+
+Apache-2.0 – see [LICENSE](LICENSE).
