@@ -130,3 +130,31 @@ class TestSlackNotifier:
         with patch("src.notifier.urllib.request.urlopen", side_effect=OSError("boom")):
             assert await SlackNotifier("https://hooks.slack.test/SECRET").send("x") is False
         assert "SECRET" not in capsys.readouterr().out
+
+
+class TestSpoofing:
+    def test_display_name_spoof_is_rejected(self, processor):
+        raw = TRAVEL_EMAIL.replace(
+            b"From: Netflix <info@account.netflix.com>",
+            b'From: "info@account.netflix.com" <attacker@example.com>',
+        )
+        assert processor.parse_request(raw) is None
+
+    def test_sender_address_match_ignores_case(self, processor):
+        raw = TRAVEL_EMAIL.replace(b"info@account.netflix.com", b"Info@Account.Netflix.com")
+        assert processor.parse_request(raw).link == TRAVEL_LINK
+
+    @pytest.mark.parametrize(
+        "host",
+        [b"www.netflix.com.evil.example", b"evilnetflix.com", b"netflix.com@evil.example"],
+    )
+    def test_lookalike_link_hosts_are_rejected(self, processor, host):
+        # The path still contains the expected pattern, so only the host check can stop it
+        fake = b"https://" + host + b"/www.netflix.com/account/travel/verify"
+        raw = TRAVEL_EMAIL.replace(b"https://www.netflix.com/account/travel/ver=\nify", fake)
+        request = processor.parse_request(raw)
+        assert request.link is None
+
+    def test_plain_http_link_is_rejected(self, processor):
+        raw = TRAVEL_EMAIL.replace(b"https://www.netflix.com/account/travel/ver=\nify", b"http://www.netflix.com/account/travel/verify")
+        assert processor.parse_request(raw).link is None

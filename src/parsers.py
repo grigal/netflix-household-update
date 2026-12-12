@@ -4,7 +4,7 @@ import email
 import re
 from dataclasses import dataclass
 from email.message import Message
-from email.utils import parsedate_to_datetime
+from email.utils import parseaddr, parsedate_to_datetime
 from enum import Enum
 from typing import Optional
 from urllib.parse import urlparse, urlsplit, urlunsplit
@@ -123,7 +123,10 @@ class EmailParser:
                    subject=str(msg.get("Subject", "")),
                    all_keys=list(msg.keys())[:10])  # First 10 headers
 
-        is_authorized = any(authorized in sender for authorized in self.sender_emails)
+        # Compare the actual address, so "info@account.netflix.com" in a display
+        # name ("info@account.netflix.com" <attacker@example.com>) doesn't pass
+        _, address = parseaddr(sender)
+        is_authorized = address.lower() in {a.lower() for a in self.sender_emails}
 
         if is_authorized:
             logger.info("email_from_authorized_sender", sender=sender)
@@ -300,9 +303,10 @@ class NetflixLinkExtractor:
             # Parse to validate
             parsed = urlparse(url)
 
-            # Verify it's a Netflix domain
-            if "netflix.com" not in parsed.netloc:
-                logger.warning("url_not_netflix_domain", url=url)
+            # Verify it's netflix.com or a subdomain (not e.g. netflix.com.evil.example)
+            host = (parsed.hostname or "").lower()
+            if parsed.scheme != "https" or not (host == "netflix.com" or host.endswith(".netflix.com")):
+                logger.warning("url_not_netflix_domain", url=redact_url(url))
                 return None
 
             # Reconstruct clean URL
