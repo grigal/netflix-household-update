@@ -1,22 +1,41 @@
 # Netflix Household Updater
 
-Confirms Netflix "Update your Netflix Household" requests automatically. It polls
-Gmail through the Gmail API for the household email, extracts the verification
-link, and clicks the confirmation button in headless Chromium (Playwright).
+Confirms Netflix "Update your Netflix Household" requests automatically, and
+posts Netflix temporary access codes to Slack. It polls Gmail through the Gmail
+API, extracts the link from the email, and opens it in headless Chromium
+(Playwright).
 
 ## How it works
 
 1. Every `GMAIL_POLL_INTERVAL_SECONDS` (default 3 s) it lists unread mail from
    `info@account.netflix.com`.
-2. Emails with the subject `Important: How to update your Netflix Household` are
-   parsed for the `update-primary-location` / `set-primary` link. The email is
-   marked read and labelled `Netflix`; other emails from the sender are marked
-   read and skipped.
-3. The link is opened in Chromium, Netflix login is done if asked for, and the
-   `button[data-uia="set-primary-location-action"]` button is clicked.
-4. If the button is missing, a short page summary (title, headings, buttons,
-   `data-uia` values, first 600 characters of text) is logged as
-   `confirmation_page_summary`, and a screenshot + HTML are saved to `metrics/`.
+2. Two kinds of email are handled; both are marked read and labelled `Netflix`.
+   Every other Netflix email is left unread and untouched.
+
+   | Subject | Action |
+   |---|---|
+   | `Important: How to update your Netflix Household` | Open the `update-primary-location` / `set-primary` link and click the "Confirm Update" button (`data-uia="update-household-confirm-cta"`, or the older `set-primary-location-action`) |
+   | `Your Netflix temporary access code` | Open the "Get Code" link, read the code from `[data-uia="travel-verification-otp"]` and post it to Slack |
+
+3. If Netflix asks to log in, the browser logs in with `NETFLIX_USER` /
+   `NETFLIX_PASS` and goes back to the link. The session is kept until the
+   container restarts.
+4. If the button or code is missing, a short page summary (title, headings,
+   buttons, `data-uia` values, first 600 characters of text) is logged as
+   `confirmation_page_summary` / `travel_code_page_summary`, and a screenshot +
+   HTML are saved to `metrics/`.
+
+### Temporary access codes in Slack
+
+When someone (e.g. on a phone away from home) asks Netflix for a temporary access
+code, the code is posted to the Slack channel behind `SLACK_WEBHOOK_URL`:
+
+> :key: Netflix code: **3774**
+> Monika · Apple iPhone 17 · expires 21:11
+
+If the code can't be read (link expired, login needs extra verification, page
+changed), a :warning: message names the requester and the reason, so the code can
+still be fetched by hand from the email. The code is never written to the logs.
 
 Links are logged without their query string, so the one-time `nftoken` never
 appears in logs.
@@ -58,6 +77,7 @@ services:
     environment:
       - NETFLIX_USER=you@example.com
       - NETFLIX_PASS=your_netflix_password
+      - SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...   # optional, for access codes
     volumes:
       - ./creds:/app/creds        # credentials.json + token.pickle, writable by uid 1000 (token refresh)
       - ./metrics:/app/metrics    # optional: debug screenshots and timing reports
@@ -76,7 +96,11 @@ it starts.
 | `MOVE_EMAILS_TO_MAILBOX` | `true` | Label processed emails |
 | `MOVE_TO_MAILBOX_NAME` | `Netflix` | Gmail label to apply |
 | `SENDER_EMAILS` | `["info@account.netflix.com"]` | JSON list |
-| `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `set-primary-location-action` | Confirmation button selector |
+| `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `update-household-confirm-cta` | Confirmation button selector |
+| `BUTTON_FALLBACK_ATTR_VALUES` | `["set-primary-location-action"]` | Older button names, also tried (JSON list) |
+| `SLACK_WEBHOOK_URL` | unset | Slack incoming webhook for access codes; without it codes are only logged as found |
+| `TRAVEL_CODE_SELECTOR` | `[data-uia="travel-verification-otp"]` | Element holding the access code |
+| `TRAVEL_LINK_PATTERNS` | `["www.netflix.com/account/travel/verify"]` | JSON list |
 | `CREDENTIALS_PATH` / `TOKEN_PATH` | `creds/credentials.json` / `creds/token.pickle` | |
 | `LOG_LEVEL` | `INFO` | |
 | `GMAIL_DISABLE_SSL_VERIFY` | `false` | Debugging only |
@@ -90,7 +114,7 @@ it starts.
 |---|---|
 | Push to `main` | `latest`, `sha-<short>` |
 | Tag `vX.Y.Z` | `X.Y.Z`, `X.Y` |
-| Pull request | Build and test only |
+| Pull request | `pr-<number>`, `sha-<short>` (for testing before merging) |
 
 Dependencies are pinned in `constraints.txt` so rebuilds don't change library
 versions (which would also break an existing `token.pickle`).

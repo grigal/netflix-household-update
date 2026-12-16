@@ -11,6 +11,7 @@ from googleapiclient.errors import HttpError
 
 from src.config import Settings
 from src.gmail_monitor import CircuitBreaker, GmailMonitor
+from src.parsers import RequestKind
 
 LINK = "https://www.netflix.com/account/update-primary-location?nftoken=SECRET&lkid=X"
 
@@ -97,14 +98,23 @@ class TestProcessEmail:
     async def test_extracts_link_and_marks_processed(self, monitor, service):
         self._serve(service, HOUSEHOLD_EMAIL)
 
-        assert await monitor.process_email_by_id("m1") == LINK
+        request = await monitor.process_email_by_id("m1")
+        assert request.kind is RequestKind.HOUSEHOLD
+        assert request.link == LINK
 
         bodies = [c.kwargs["body"] for c in service.users().messages().modify.call_args_list]
         assert {"removeLabelIds": ["UNREAD"]} in bodies
         assert {"addLabelIds": ["Label_1"]} in bodies
 
-    async def test_other_subject_is_marked_but_ignored(self, monitor, service):
+    async def test_other_netflix_email_is_left_unread(self, monitor, service):
         raw = HOUSEHOLD_EMAIL.replace(b"Important: How to update", b"Your sign-in code")
+        self._serve(service, raw)
+
+        assert await monitor.process_email_by_id("m1") is None
+        assert not service.users().messages().modify.called
+
+    async def test_handled_email_without_link_is_still_marked(self, monitor, service):
+        raw = HOUSEHOLD_EMAIL.replace(b"update-primary-location", b"somewhere-else")
         self._serve(service, raw)
 
         assert await monitor.process_email_by_id("m1") is None

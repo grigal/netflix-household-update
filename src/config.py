@@ -1,7 +1,7 @@
 """Configuration management using Pydantic settings."""
 
 import logging
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,8 +62,32 @@ class Settings(BaseSettings):
         default="data-uia", description="HTML attribute name for confirmation button"
     )
     button_search_attr_value: str = Field(
-        default="set-primary-location-action",
+        default="update-household-confirm-cta",
         description="HTML attribute value for confirmation button",
+    )
+    button_fallback_attr_values: list[str] = Field(
+        default=["set-primary-location-action"],
+        description="Older confirmation button attribute values, tried as well",
+    )
+
+    @property
+    def confirmation_button_selector(self) -> str:
+        """CSS selector matching the confirmation button under any known name."""
+        values = [self.button_search_attr_value, *self.button_fallback_attr_values]
+        return ", ".join(f'button[{self.button_search_attr_name}="{v}"]' for v in values)
+
+    # Temporary access codes ("Your Netflix temporary access code" emails)
+    travel_link_patterns: list[str] = Field(
+        default=["www.netflix.com/account/travel/verify"],
+        description="URL patterns of the 'Get Code' link in access code emails",
+    )
+    travel_code_selector: str = Field(
+        default='[data-uia="travel-verification-otp"]',
+        description="CSS selector of the element showing the access code",
+    )
+    slack_webhook_url: Optional[SecretStr] = Field(
+        default=None,
+        description="Slack incoming webhook that receives access codes",
     )
 
     @field_validator("netflix_user")
@@ -106,6 +130,7 @@ def load_settings() -> Settings:
             sender_emails=settings.sender_emails,
             netflix_link_patterns=settings.netflix_link_patterns,
             move_emails=settings.move_emails_to_mailbox,
+            slack_configured=settings.slack_webhook_url is not None,
         )
 
         return settings

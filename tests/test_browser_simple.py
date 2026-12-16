@@ -217,3 +217,11 @@ class TestBrowserContractDocumentation:
         - Does not raise exceptions to allow graceful shutdown
         """
         pass
+
+
+def test_confirmation_selector_covers_current_and_old_button():
+    settings = Settings(netflix_user="user@example.com", netflix_pass="pw", _env_file=None)
+    assert settings.confirmation_button_selector == (
+        'button[data-uia="update-household-confirm-cta"], '
+        'button[data-uia="set-primary-location-action"]'
+    )

@@ -12,8 +12,9 @@ from .browser import BrowserPool
 from .config import Settings, load_settings
 from .gmail_monitor import GmailMonitor
 from .metrics import get_metrics
-from .parsers import redact_url
-from .protocols import EmailMonitorProtocol, BrowserPoolProtocol
+from .notifier import SlackNotifier, format_code_message, format_failure_message
+from .parsers import NetflixRequest, RequestKind, redact_url
+from .protocols import BrowserPoolProtocol, EmailMonitorProtocol, NotifierProtocol
 from .timing_report import TimingReportProcessor
 
 logger = structlog.get_logger(__name__)
@@ -27,6 +28,7 @@ class NetflixHouseholdUpdater:
         settings: Settings,
         email_monitor: Optional[EmailMonitorProtocol] = None,
         browser_pool: Optional[BrowserPoolProtocol] = None,
+        notifier: Optional[NotifierProtocol] = None,
     ):
         """Initialize application with dependency injection.
 
@@ -34,6 +36,7 @@ class NetflixHouseholdUpdater:
             settings: Application settings
             email_monitor: Email monitoring component (optional, creates default if None)
             browser_pool: Browser verification component (optional, creates default if None)
+            notifier: Sends access codes to Slack (optional, creates default if None)
         """
         self.settings = settings
 
@@ -41,11 +44,12 @@ class NetflixHouseholdUpdater:
         self.email_monitor = email_monitor or GmailMonitor(settings)
 
         self.browser_pool = browser_pool or BrowserPool(settings, pool_size=1)
+        self.notifier = notifier or SlackNotifier.from_settings(settings)
         self._shutdown_event = asyncio.Event()
         self._worker_tasks: set[asyncio.Task] = set()  # Track all worker tasks
         # Two-queue architecture for maximum parallelism
         self._email_queue: asyncio.Queue[str] = asyncio.Queue()
-        self._link_queue: asyncio.Queue[str] = asyncio.Queue()
+        self._link_queue: asyncio.Queue[NetflixRequest] = asyncio.Queue()
 
     async def initialize(self) -> None:
         """Initialize all components."""
@@ -123,18 +127,19 @@ class NetflixHouseholdUpdater:
                     start_time = time.time()
 
                     # Fetch and process the email
-                    link = await self.email_monitor.process_email_by_id(email_id)
+                    request = await self.email_monitor.process_email_by_id(email_id)
 
                     # Track timing
                     duration = time.time() - start_time
                     metrics.record_email_fetch(duration)
 
-                    if link:
+                    if request:
                         # Queue the verification link
-                        await self._link_queue.put(link)
+                        await self._link_queue.put(request)
                         logger.info("link_extracted_from_email",
                                    email_id=email_id,
-                                   link=redact_url(link),
+                                   kind=request.kind.value,
+                                   link=redact_url(request.link),
                                    email_processing_seconds=round(duration, 2))
 
                         # Track link queue depth
@@ -168,15 +173,21 @@ class NetflixHouseholdUpdater:
         try:
             while True:  # Loop until cancelled - no polling needed
                 # Wait for verification link from email processing loop
-                link = await self._link_queue.get()
+                request = await self._link_queue.get()
+                link = request.link
 
                 try:
-                    logger.info("processing_verification_link", link=redact_url(link))
+                    logger.info("processing_verification_link",
+                               kind=request.kind.value,
+                               link=redact_url(link))
                     start_time = time.time()
                     success = False
 
                     try:
-                        success = await self.browser_pool.process_link(link)
+                        if request.kind is RequestKind.TRAVEL_CODE:
+                            success = await self._send_travel_code(request)
+                        else:
+                            success = await self.browser_pool.process_link(link)
                     except Exception as e:
                         logger.error("link_processing_failed", link=redact_url(link), error=str(e), exc_info=True)
 
@@ -200,6 +211,32 @@ class NetflixHouseholdUpdater:
         except Exception as e:
             logger.error("link_processing_error", error=str(e), exc_info=True)
             raise
+
+    async def _send_travel_code(self, request: NetflixRequest) -> bool:
+        """Read a temporary access code and post it (or the failure) to Slack.
+
+        Args:
+            request: Access code request from the email
+
+        Returns:
+            True if the code was read and delivered to Slack
+        """
+        result = await self.browser_pool.get_travel_code(request.link)
+
+        if result.code:
+            text = format_code_message(request, result.code, issued_at=time.time())
+        else:
+            text = format_failure_message(request, result.error)
+
+        sent = await self.notifier.send(text)
+        logger.info(
+            "travel_code_request_handled",
+            profile=request.requester.profile if request.requester else None,
+            code_found=result.code is not None,
+            error=result.error,
+            slack_sent=sent,
+        )
+        return result.code is not None and sent
 
     async def run_workers(self, link_workers: int = 1) -> None:
         """Run application using Gmail API polling with dual-queue concurrent processing.
