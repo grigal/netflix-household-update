@@ -62,9 +62,19 @@ class Settings(BaseSettings):
         default="data-uia", description="HTML attribute name for confirmation button"
     )
     button_search_attr_value: str = Field(
-        default="set-primary-location-action",
+        default="update-household-confirm-cta",
         description="HTML attribute value for confirmation button",
     )
+    button_fallback_attr_values: list[str] = Field(
+        default=["set-primary-location-action"],
+        description="Older confirmation button attribute values, tried as well",
+    )
+
+    @property
+    def confirmation_button_selector(self) -> str:
+        """CSS selector matching the confirmation button under any known name."""
+        values = [self.button_search_attr_value, *self.button_fallback_attr_values]
+        return ", ".join(f'button[{self.button_search_attr_name}="{v}"]' for v in values)
 
     # Temporary access codes ("Your Netflix temporary access code" emails)
     travel_link_patterns: list[str] = Field(

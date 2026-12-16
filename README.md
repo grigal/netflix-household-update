@@ -14,7 +14,7 @@ API, extracts the link from the email, and opens it in headless Chromium
 
    | Subject | Action |
    |---|---|
-   | `Important: How to update your Netflix Household` | Open the `update-primary-location` / `set-primary` link and click `button[data-uia="set-primary-location-action"]` |
+   | `Important: How to update your Netflix Household` | Open the `update-primary-location` / `set-primary` link and click the "Confirm Update" button (`data-uia="update-household-confirm-cta"`, or the older `set-primary-location-action`) |
    | `Your Netflix temporary access code` | Open the "Get Code" link, read the code from `[data-uia="travel-verification-otp"]` and post it to Slack |
 
 3. If Netflix asks to log in, the browser logs in with `NETFLIX_USER` /
@@ -96,7 +96,8 @@ it starts.
 | `MOVE_EMAILS_TO_MAILBOX` | `true` | Label processed emails |
 | `MOVE_TO_MAILBOX_NAME` | `Netflix` | Gmail label to apply |
 | `SENDER_EMAILS` | `["info@account.netflix.com"]` | JSON list |
-| `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `set-primary-location-action` | Confirmation button selector |
+| `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `update-household-confirm-cta` | Confirmation button selector |
+| `BUTTON_FALLBACK_ATTR_VALUES` | `["set-primary-location-action"]` | Older button names, also tried (JSON list) |
 | `SLACK_WEBHOOK_URL` | unset | Slack incoming webhook for access codes; without it codes are only logged as found |
 | `TRAVEL_CODE_SELECTOR` | `[data-uia="travel-verification-otp"]` | Element holding the access code |
 | `TRAVEL_LINK_PATTERNS` | `["www.netflix.com/account/travel/verify"]` | JSON list |

@@ -458,14 +458,8 @@ class NetflixBrowserAutomation:
         try:
             logger.info("searching_for_confirmation_button")
 
-            # Build selector for confirmation button
-            selector = (
-                f'button[{self.settings.button_search_attr_name}='
-                f'"{self.settings.button_search_attr_value}"]'
-            )
-
-            # Wait for button to appear
-            button = page.locator(selector)
+            # Matches the current button name and older ones Netflix may still serve
+            button = page.locator(self.settings.confirmation_button_selector).first
 
             # Wait up to 10 seconds for button
             await button.wait_for(state="visible", timeout=10000)
@@ -473,7 +467,10 @@ class NetflixBrowserAutomation:
             # Click the button
             await button.click()
 
-            logger.info("confirmation_button_clicked")
+            logger.info(
+                "confirmation_button_clicked",
+                data_uia=await button.get_attribute(self.settings.button_search_attr_name),
+            )
 
             return True
 
@@ -509,10 +506,7 @@ class NetflixBrowserAutomation:
             logger.error(
                 event,
                 url=redact_url(page.url),
-                expected_selector=expected_selector or (
-                    f'button[{self.settings.button_search_attr_name}='
-                    f'"{self.settings.button_search_attr_value}"]'
-                ),
+                expected_selector=expected_selector or self.settings.confirmation_button_selector,
                 **summary,
             )
         except Exception as e:

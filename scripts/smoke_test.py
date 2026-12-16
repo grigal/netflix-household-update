@@ -21,6 +21,15 @@ PAGE = """
 </body></html>
 """
 
+# Trimmed copy of https://www.netflix.com/account/update-primary-location (Dec 2026)
+HOUSEHOLD_PAGE = """
+<html><body><div data-uia="update-household-confirm">
+  <h1 data-uia="update-household-confirm-heading">Finish updating the Netflix Household for this account</h1>
+  <div data-uia="update-household-confirm-requested-by">Requested by Monika at 22:22 GMT+2</div>
+  <button data-uia="update-household-confirm-cta" onclick="document.title='clicked'">Confirm Update</button>
+</div></body></html>
+"""
+
 # Trimmed copy of https://www.netflix.com/account/travel/verify as saved from a browser
 TRAVEL_PAGE = """
 <html><body><div data-uia="travel-verification" class="travel-verification-container">
@@ -42,6 +51,14 @@ async def run() -> None:
         await page.set_content(PAGE)
         summary = await page.evaluate(_PAGE_SUMMARY_JS)
 
+        clicked = {}
+        for name, html in [
+            ("current", HOUSEHOLD_PAGE),
+            ("old", HOUSEHOLD_PAGE.replace("update-household-confirm-cta", "set-primary-location-action")),
+        ]:
+            await page.set_content(html)
+            clicked[name] = await browser._click_confirmation_button(page) and await page.title() == "clicked"
+
         await page.set_content(TRAVEL_PAGE)
         code = await browser._read_travel_code(page)
 
@@ -54,9 +71,10 @@ async def run() -> None:
     assert summary["title"] == "Confirm household", summary
     assert "set-primary-location-action" in summary["data_uia"], summary
     assert "should-not-be-logged" not in str(summary), summary
+    assert clicked == {"current": True, "old": True}, clicked
     assert code == "3774", code
     assert fallback_code == "3774", fallback_code
-    print("smoke test passed:", summary["buttons"], "travel code read")
+    print("smoke test passed:", summary["buttons"], "household button clicked, travel code read")
 
 
 asyncio.run(run())
