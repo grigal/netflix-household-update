@@ -18,6 +18,7 @@ from src.parsers import (
     RequestKind,
     extract_requester,
 )
+from tests.builders import make_settings
 
 TRAVEL_EMAIL = (Path(__file__).parent / "fixtures" / "travel_code_email.eml").read_bytes()
 TRAVEL_LINK = "https://www.netflix.com/account/travel/verify?nftoken=FAKETOKEN&messageGuid=guid-1"
@@ -158,3 +159,10 @@ class TestSpoofing:
     def test_plain_http_link_is_rejected(self, processor):
         raw = TRAVEL_EMAIL.replace(b"https://www.netflix.com/account/travel/ver=\nify", b"http://www.netflix.com/account/travel/verify")
         assert processor.parse_request(raw).link is None
+
+
+@pytest.mark.parametrize(("url", "configured"), [(None, False), ("https://hooks.slack.test/x", True)])
+async def test_notifier_from_settings(url, configured):
+    notifier = SlackNotifier.from_settings(make_settings(slack_webhook_url=url))
+    with patch.object(SlackNotifier, "_post", return_value=True):
+        assert await notifier.send("hi") is configured

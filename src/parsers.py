@@ -317,7 +317,7 @@ class NetflixLinkExtractor:
             return clean_url
 
         except Exception as e:
-            logger.error("url_validation_failed", url=url, error=str(e))
+            logger.error("url_validation_failed", url=redact_url(url), error=str(e))
             return None
 
 
