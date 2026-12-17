@@ -4,10 +4,26 @@ Tests focus on input/output contracts for parsing methods.
 Uses real email data structures but no external dependencies.
 """
 
-import pytest
 from email.message import Message
+from unittest.mock import patch
 
-from src.parsers import EmailParser, NetflixLinkExtractor, NetflixEmailProcessor
+import pytest
+from structlog.testing import capture_logs
+
+from src.parsers import (
+    EmailParser,
+    NetflixEmailProcessor,
+    NetflixLinkExtractor,
+    RequestKind,
+    redact_url,
+)
+from tests.builders import (
+    HOUSEHOLD_LINK,
+    HOUSEHOLD_SUBJECT,
+    TRAVEL_LINK,
+    TRAVEL_SUBJECT,
+    make_email,
+)
 
 
 class TestEmailParser:
@@ -587,3 +603,87 @@ Content-Type: text/html
 
         # Assert
         assert result == "https://netflix.com/household/verify?code=alt123"
+
+
+class TestParseRequest:
+    """NetflixEmailProcessor.parse_request for every kind of email."""
+
+    @pytest.fixture
+    def processor(self, settings):
+        return NetflixEmailProcessor(
+            settings.sender_emails, settings.netflix_link_patterns, settings.travel_link_patterns
+        )
+
+    @pytest.mark.parametrize(
+        ("raw", "kind", "link"),
+        [
+            (make_email(), RequestKind.HOUSEHOLD, HOUSEHOLD_LINK),
+            (make_email(subject=TRAVEL_SUBJECT, link=TRAVEL_LINK), RequestKind.TRAVEL_CODE, TRAVEL_LINK),
+            (make_email(subject=f"Fwd: {HOUSEHOLD_SUBJECT}"), RequestKind.HOUSEHOLD, HOUSEHOLD_LINK),
+            (make_email(html=""), RequestKind.HOUSEHOLD, None),
+            (make_email(html="<p>This link is no longer valid</p>"), RequestKind.HOUSEHOLD, None),
+            (make_email(link="https://www.netflix.com/browse"), RequestKind.HOUSEHOLD, None),
+            (make_email(subject=TRAVEL_SUBJECT, link=HOUSEHOLD_LINK), RequestKind.TRAVEL_CODE, None),
+            (make_email(link=TRAVEL_LINK), RequestKind.HOUSEHOLD, None),
+        ],
+        ids=[
+            "household",
+            "access-code",
+            "subject-contains",
+            "no-html",
+            "expired",
+            "no-matching-link",
+            "code-email-with-household-link",
+            "household-email-with-code-link",
+        ],
+    )
+    def test_handled_emails(self, processor, raw, kind, link):
+        request = processor.parse_request(raw)
+        assert (request.kind, request.link) == (kind, link)
+
+    def test_received_at_from_date_header(self, processor):
+        assert processor.parse_request(make_email()).received_at == 1797539214.0
+        assert processor.parse_request(make_email(date=None)).received_at is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            make_email(subject="Confirmation: Your Netflix Household has been confirmed"),
+            make_email(subject="A new device is using your account"),
+            make_email(sender="attacker@example.com"),
+        ],
+        ids=["confirmation", "new-device", "other-sender"],
+    )
+    def test_not_handled(self, processor, raw):
+        assert processor.parse_request(raw) is None
+
+    @pytest.mark.parametrize(
+        ("sender", "expected"),
+        [
+            ("Netflix <info@account.netflix.com>", True),
+            ("INFO@ACCOUNT.NETFLIX.COM", True),
+            ('"info@account.netflix.com" <attacker@example.com>', False),
+            ("info@account.netflix.com.evil.example", False),
+            ("", False),
+        ],
+    )
+    def test_is_from_authorized_sender(self, processor, sender, expected):
+        assert processor.is_from_authorized_sender(make_email(sender=sender)) is expected
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (HOUSEHOLD_LINK, "https://www.netflix.com/account/update-primary-location"),
+        ("https://www.netflix.com/browse", "https://www.netflix.com/browse"),
+    ],
+)
+def test_redact_url_drops_query(url, expected):
+    assert redact_url(url) == expected
+
+
+def test_url_validation_failure_does_not_log_token():
+    extractor = NetflixLinkExtractor(["update-primary-location"])
+    with patch("src.parsers.urlparse", side_effect=ValueError("bad")), capture_logs() as logs:
+        assert extractor._validate_and_clean_url(HOUSEHOLD_LINK) is None
+    assert "SECRET" not in str(logs)

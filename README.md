@@ -9,8 +9,8 @@ API, extracts the link from the email, and opens it in headless Chromium
 
 1. Every `GMAIL_POLL_INTERVAL_SECONDS` (default 3 s) it lists unread mail from
    `info@account.netflix.com`.
-2. Two kinds of email are handled; both are marked read and labelled `Netflix`.
-   Every other Netflix email is left unread and untouched.
+2. Every email from Netflix is marked read and labelled `Netflix`. Two kinds
+   are acted on:
 
    | Subject | Action |
    |---|---|

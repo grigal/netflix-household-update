@@ -317,7 +317,7 @@ class NetflixLinkExtractor:
             return clean_url
 
         except Exception as e:
-            logger.error("url_validation_failed", url=url, error=str(e))
+            logger.error("url_validation_failed", url=redact_url(url), error=str(e))
             return None
 
 
@@ -342,6 +342,18 @@ class NetflixEmailProcessor:
         self.travel_link_extractor = NetflixLinkExtractor(
             travel_link_patterns or ["www.netflix.com/account/travel/verify"]
         )
+
+    def is_from_authorized_sender(self, raw_email: bytes) -> bool:
+        """Check the real sender address of a raw email.
+
+        Args:
+            raw_email: Raw email bytes from the Gmail API
+
+        Returns:
+            True if the email comes from one of the authorized senders
+        """
+        msg = self.email_parser.parse_raw_email(raw_email)
+        return self.email_parser.is_from_authorized_sender(msg)
 
     def parse_request(self, raw_email: bytes) -> Optional[NetflixRequest]:
         """Turn a raw email into a NetflixRequest.
