@@ -106,8 +106,23 @@ class TestProcessEmail:
         assert {"removeLabelIds": ["UNREAD"]} in bodies
         assert {"addLabelIds": ["Label_1"]} in bodies
 
-    async def test_other_netflix_email_is_left_unread(self, monitor, service):
-        raw = HOUSEHOLD_EMAIL.replace(b"Important: How to update", b"Your sign-in code")
+    async def test_other_netflix_email_is_marked_processed(self, monitor, service):
+        raw = HOUSEHOLD_EMAIL.replace(
+            b"Important: How to update your Netflix Household",
+            b"Confirmation: Your Netflix Household has been confirmed",
+        )
+        self._serve(service, raw)
+
+        assert await monitor.process_email_by_id("m1") is None
+        bodies = [c.kwargs["body"] for c in service.users().messages().modify.call_args_list]
+        assert {"removeLabelIds": ["UNREAD"]} in bodies
+        assert {"addLabelIds": ["Label_1"]} in bodies
+
+    async def test_spoofed_sender_is_left_unread(self, monitor, service):
+        raw = HOUSEHOLD_EMAIL.replace(
+            b"From: Netflix <info@account.netflix.com>",
+            b'From: "info@account.netflix.com" <attacker@example.com>',
+        )
         self._serve(service, raw)
 
         assert await monitor.process_email_by_id("m1") is None

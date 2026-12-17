@@ -480,8 +480,9 @@ class GmailMonitor:
     async def process_email_by_id(self, message_id: str) -> Optional[NetflixRequest]:
         """Process email and turn it into a request with a link to open.
 
-        Emails the updater doesn't handle (other Netflix notifications) are left
-        unread and unlabelled so they still show up in the inbox.
+        Every email from Netflix is marked as processed, including notifications
+        the updater doesn't act on (e.g. "Household has been confirmed"). Emails
+        that only pretend to be from Netflix are left unread.
 
         Args:
             message_id: Gmail message ID
@@ -502,10 +503,14 @@ class GmailMonitor:
             request = self.email_processor.parse_request(raw_email)
 
             if request is None:
-                logger.info("email_not_handled_left_unread", message_id=message_id)
+                if self.email_processor.is_from_authorized_sender(raw_email):
+                    await self.mark_email_as_processed(message_id)
+                    logger.info("email_not_handled_marked_processed", message_id=message_id)
+                else:
+                    logger.info("email_not_handled_left_unread", message_id=message_id)
                 return None
 
-            # Mark handled emails as processed even without a link, to prevent re-processing
+            # Mark emails as processed even without a link, to prevent re-processing
             await self.mark_email_as_processed(message_id)
 
             if request.link:
