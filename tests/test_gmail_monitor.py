@@ -22,7 +22,7 @@ from tests.builders import (
 )
 
 READ = {"removeLabelIds": ["UNREAD"]}
-LABELLED = {"addLabelIds": ["Label_1"]}
+MOVED = {"addLabelIds": ["Label_1"], "removeLabelIds": ["UNREAD", "INBOX"]}
 
 
 @pytest.fixture
@@ -136,16 +136,16 @@ class TestFetchEmail:
 
 
 class TestMarkProcessed:
-    async def test_marks_read_and_labels(self, monitor, service):
+    async def test_moves_out_of_inbox_to_label(self, monitor, service):
         await monitor.mark_email_as_processed("m1")
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
-    async def test_only_marks_read_when_moving_is_off(self, monitor, service):
+    async def test_only_marks_read_and_stays_in_inbox_when_moving_is_off(self, monitor, service):
         monitor.settings.move_emails_to_mailbox = False
         await monitor.mark_email_as_processed("m1")
         assert _modify_bodies(service) == [READ]
 
-    async def test_only_marks_read_without_label(self, monitor, service):
+    async def test_only_marks_read_and_stays_in_inbox_without_label(self, monitor, service):
         monitor._move_to_label_id = None
         await monitor.mark_email_as_processed("m1")
         assert _modify_bodies(service) == [READ]
@@ -229,7 +229,7 @@ class TestProcessEmail:
 
         assert request.kind is RequestKind.HOUSEHOLD
         assert request.link == HOUSEHOLD_LINK
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     async def test_access_code_email(self, monitor, service):
         _serve(service, make_email(subject=TRAVEL_SUBJECT, link=TRAVEL_LINK))
@@ -238,7 +238,7 @@ class TestProcessEmail:
 
         assert request.kind is RequestKind.TRAVEL_CODE
         assert request.link == TRAVEL_LINK
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     @pytest.mark.parametrize(
         "subject",
@@ -251,7 +251,7 @@ class TestProcessEmail:
         _serve(service, make_email(subject=subject))
 
         assert await monitor.process_email_by_id("m1") is None
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     @pytest.mark.parametrize(
         "sender",
@@ -276,7 +276,7 @@ class TestProcessEmail:
         _serve(service, raw)
 
         assert await monitor.process_email_by_id("m1") is None
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     async def test_missing_email(self, monitor, service):
         service.users().messages().get().execute.side_effect = _http_error(404)

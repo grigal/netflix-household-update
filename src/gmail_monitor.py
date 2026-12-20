@@ -386,7 +386,10 @@ class GmailMonitor:
             return None
 
     async def mark_email_as_processed(self, message_id: str) -> None:
-        """Mark email as read and apply label (Gmail equivalent of IMAP move).
+        """Mark email as read and move it to the label (Gmail equivalent of IMAP move).
+
+        Moving means adding the label and removing INBOX in one call. Without a
+        label the email is only marked read, so it doesn't disappear from view.
 
         Args:
             message_id: Gmail message ID to mark as processed
@@ -394,26 +397,23 @@ class GmailMonitor:
         if not self.service:
             raise RuntimeError("Gmail API service not connected")
 
+        move = self.settings.move_emails_to_mailbox and self._move_to_label_id
+        if move:
+            body = {'addLabelIds': [self._move_to_label_id], 'removeLabelIds': ['UNREAD', 'INBOX']}
+        else:
+            body = {'removeLabelIds': ['UNREAD']}
+
         try:
-            # Mark as read (remove UNREAD label)
             await self._execute_gmail_api(
                 lambda: self.service.users().messages().modify(
                     userId='me',
                     id=message_id,
-                    body={'removeLabelIds': ['UNREAD']}
+                    body=body
                 )
             )
 
-            if self.settings.move_emails_to_mailbox and self._move_to_label_id:
-                # Apply cached label
-                await self._execute_gmail_api(
-                    lambda: self.service.users().messages().modify(
-                        userId='me',
-                        id=message_id,
-                        body={'addLabelIds': [self._move_to_label_id]}
-                    )
-                )
-                logger.debug("email_processed_and_labeled",
+            if move:
+                logger.debug("email_moved_to_label",
                             message_id=message_id,
                             label=self.settings.move_to_mailbox_name)
             else:

@@ -9,7 +9,8 @@ API, extracts the link from the email, and opens it in headless Chromium
 
 1. Every `GMAIL_POLL_INTERVAL_SECONDS` (default 3 s) it lists unread mail from
    `info@account.netflix.com`.
-2. Every email from Netflix is marked read and labelled `Netflix`. Two kinds
+2. Every email from Netflix is marked read and moved out of the inbox to the
+   `Netflix` label. Two kinds
    are acted on:
 
    | Subject | Action |
@@ -93,8 +94,8 @@ it starts.
 | `NETFLIX_USER` | required | Netflix account email |
 | `NETFLIX_PASS` | required | Netflix password (used only if Netflix asks to log in) |
 | `GMAIL_POLL_INTERVAL_SECONDS` | `3` | 1–60 |
-| `MOVE_EMAILS_TO_MAILBOX` | `true` | Label processed emails |
-| `MOVE_TO_MAILBOX_NAME` | `Netflix` | Gmail label to apply |
+| `MOVE_EMAILS_TO_MAILBOX` | `true` | Move processed emails out of the inbox to the label (`false`: only mark them read) |
+| `MOVE_TO_MAILBOX_NAME` | `Netflix` | Gmail label to move them to (created if missing) |
 | `SENDER_EMAILS` | `["info@account.netflix.com"]` | JSON list |
 | `BUTTON_SEARCH_ATTR_NAME` / `_VALUE` | `data-uia` / `update-household-confirm-cta` | Confirmation button selector |
 | `BUTTON_FALLBACK_ATTR_VALUES` | `["set-primary-location-action"]` | Older button names, also tried (JSON list) |
