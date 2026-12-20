@@ -13,7 +13,8 @@ fakes, so a change to one step only touches that step's tests. Coverage below
 |------|--------|
 | `test_parsers.py` | Email parsing, sender/subject filtering, link extraction, `parse_request` for every kind of email |
 | `test_travel_codes.py` | Access code emails (real fixture in `fixtures/`), Slack message format and delivery, spoofing |
-| `test_gmail_monitor.py` | Gmail query, new-message detection, reconnects, mark-as-processed and labels, which emails are marked, polling loop and circuit breaker (Gmail service is a MagicMock) |
+| `test_mailbox.py` | The mailbox rules on their own: which emails are fetched, what happens to each email (open link / mark processed / leave unread), which labels change (move out of the inbox, or only mark read) |
+| `test_gmail_monitor.py` | That the monitor applies those rules (sends the query and label changes, acts on each disposition), new-message detection, reconnects, labels, polling loop and circuit breaker (Gmail service is a MagicMock) |
 | `test_gmail_auth.py` | Loading, refreshing and saving `token.pickle`, first sign-in |
 | `test_browser.py` | Login, expired links, returning to the link after login, reading the code (and its fallback), clicking the current/old confirm button, diagnostics, browser pool (on `FakePage`) |
 | `test_pipeline.py` | Email queue -> link queue -> browser pool / Slack in `NetflixHouseholdUpdater`, startup and shutdown |
