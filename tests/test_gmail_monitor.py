@@ -12,6 +12,7 @@ from googleapiclient.errors import HttpError
 from structlog.testing import capture_logs
 
 from src.gmail_monitor import CircuitBreaker, GmailMonitor
+from src.mailbox import Disposition, build_search_query, processed_label_changes
 from src.parsers import RequestKind
 from tests.builders import (
     HOUSEHOLD_LINK,
@@ -22,7 +23,7 @@ from tests.builders import (
 )
 
 READ = {"removeLabelIds": ["UNREAD"]}
-LABELLED = {"addLabelIds": ["Label_1"]}
+MOVED = {"addLabelIds": ["Label_1"], "removeLabelIds": ["UNREAD", "INBOX"]}
 
 
 @pytest.fixture
@@ -57,18 +58,26 @@ def _modify_bodies(service):
 
 
 class TestSearchQuery:
-    def test_single_sender_unread_excluding_label(self, monitor):
-        assert monitor._build_search_query() == (
-            "from:info@account.netflix.com is:unread -label:Netflix"
+    """The monitor passes its settings to build_search_query (rules in test_mailbox.py)."""
+
+    def test_excludes_label_when_moving(self, monitor):
+        assert monitor._build_search_query() == build_search_query(
+            ["info@account.netflix.com"], "Netflix"
         )
 
-    def test_multiple_senders_without_label(self):
+    def test_no_label_when_moving_is_off(self):
         settings = make_settings(
             sender_emails=["a@netflix.com", "b@netflix.com"], move_emails_to_mailbox=False
         )
-        assert GmailMonitor(settings)._build_search_query() == (
-            "(from:a@netflix.com OR from:b@netflix.com) is:unread"
+        assert GmailMonitor(settings)._build_search_query() == build_search_query(
+            ["a@netflix.com", "b@netflix.com"], None
         )
+
+    async def test_query_is_sent_to_gmail(self, monitor, service):
+        _list_returns(service, {})
+        await monitor.check_for_new_messages()
+        list_call = service.users().messages().list.call_args
+        assert list_call.kwargs["q"] == monitor._build_search_query()
 
 
 class TestCheckForNewMessages:
@@ -136,24 +145,36 @@ class TestFetchEmail:
 
 
 class TestMarkProcessed:
-    async def test_marks_read_and_labels(self, monitor, service):
-        await monitor.mark_email_as_processed("m1")
-        assert _modify_bodies(service) == [READ, LABELLED]
+    """The monitor sends processed_label_changes once (rules in test_mailbox.py)."""
 
-    async def test_only_marks_read_when_moving_is_off(self, monitor, service):
-        monitor.settings.move_emails_to_mailbox = False
-        await monitor.mark_email_as_processed("m1")
-        assert _modify_bodies(service) == [READ]
+    @pytest.mark.parametrize(
+        ("move", "label_id", "expected"),
+        [(True, "Label_1", MOVED), (False, "Label_1", READ), (True, None, READ)],
+        ids=["move", "moving-off", "label-missing"],
+    )
+    async def test_sends_one_modify_for_the_message(self, monitor, service, move, label_id, expected):
+        monitor.settings.move_emails_to_mailbox = move
+        monitor._move_to_label_id = label_id
 
-    async def test_only_marks_read_without_label(self, monitor, service):
-        monitor._move_to_label_id = None
-        await monitor.mark_email_as_processed("m1")
-        assert _modify_bodies(service) == [READ]
+        assert await monitor.mark_email_as_processed("m1") is True
+
+        modify = service.users().messages().modify
+        assert modify.call_count == 1
+        assert modify.call_args.kwargs == {"userId": "me", "id": "m1", "body": expected}
+        assert expected == processed_label_changes(label_id if move else None)
+
+    @pytest.mark.parametrize(("label_id", "moved_to"), [("Label_1", "Netflix"), (None, None)])
+    async def test_logs_where_the_email_went(self, monitor, label_id, moved_to):
+        monitor._move_to_label_id = label_id
+        with capture_logs() as logs:
+            await monitor.mark_email_as_processed("m1")
+        assert {"event": "email_marked_processed", "message_id": "m1", "moved_to": moved_to,
+                "log_level": "info"} in logs
 
     @pytest.mark.parametrize("error", [_http_error(500), ValueError("bad")])
-    async def test_errors_are_logged_not_raised(self, monitor, service, error):
+    async def test_errors_return_false_not_raise(self, monitor, service, error):
         service.users().messages().modify().execute.side_effect = error
-        await monitor.mark_email_as_processed("m1")
+        assert await monitor.mark_email_as_processed("m1") is False
 
     async def test_requires_connection(self, settings):
         with pytest.raises(RuntimeError):
@@ -229,7 +250,7 @@ class TestProcessEmail:
 
         assert request.kind is RequestKind.HOUSEHOLD
         assert request.link == HOUSEHOLD_LINK
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     async def test_access_code_email(self, monitor, service):
         _serve(service, make_email(subject=TRAVEL_SUBJECT, link=TRAVEL_LINK))
@@ -238,7 +259,7 @@ class TestProcessEmail:
 
         assert request.kind is RequestKind.TRAVEL_CODE
         assert request.link == TRAVEL_LINK
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     @pytest.mark.parametrize(
         "subject",
@@ -251,7 +272,7 @@ class TestProcessEmail:
         _serve(service, make_email(subject=subject))
 
         assert await monitor.process_email_by_id("m1") is None
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
 
     @pytest.mark.parametrize(
         "sender",
@@ -276,7 +297,38 @@ class TestProcessEmail:
         _serve(service, raw)
 
         assert await monitor.process_email_by_id("m1") is None
-        assert _modify_bodies(service) == [READ, LABELLED]
+        assert _modify_bodies(service) == [MOVED]
+
+    @pytest.mark.parametrize(
+        ("disposition", "returns_request", "marked"),
+        [
+            (Disposition.OPEN_LINK, True, True),
+            (Disposition.MARK_PROCESSED, False, True),
+            (Disposition.LEAVE_UNREAD, False, False),
+        ],
+    )
+    async def test_applies_disposition(self, monitor, service, disposition, returns_request, marked):
+        _serve(service, make_email())
+        monitor.mark_email_as_processed = AsyncMock(return_value=True)
+
+        with patch("src.gmail_monitor.decide_disposition", return_value=disposition):
+            request = await monitor.process_email_by_id("m1")
+
+        assert (request is not None) is returns_request
+        assert monitor.mark_email_as_processed.await_count == int(marked)
+
+    async def test_disposition_gets_parsed_request_and_sender_check(self, monitor, service):
+        _serve(service, make_email(sender="attacker@example.com"))
+        with patch("src.gmail_monitor.decide_disposition",
+                   return_value=Disposition.LEAVE_UNREAD) as decide:
+            await monitor.process_email_by_id("m1")
+        decide.assert_called_once_with(None, False)
+
+    async def test_link_is_still_opened_when_marking_fails(self, monitor, service):
+        _serve(service, make_email())
+        service.users().messages().modify().execute.side_effect = _http_error(500)
+        request = await monitor.process_email_by_id("m1")
+        assert request.link == HOUSEHOLD_LINK
 
     async def test_missing_email(self, monitor, service):
         service.users().messages().get().execute.side_effect = _http_error(404)

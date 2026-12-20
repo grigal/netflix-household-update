@@ -16,6 +16,12 @@ from tenacity import (
 
 from .config import Settings
 from .gmail_auth import GmailAuthenticator
+from .mailbox import (
+    Disposition,
+    build_search_query,
+    decide_disposition,
+    processed_label_changes,
+)
 from .parsers import NetflixEmailProcessor, NetflixRequest, redact_url
 
 logger = structlog.get_logger(__name__)
@@ -191,26 +197,12 @@ class GmailMonitor:
         Returns:
             Gmail search query string
         """
-        senders = self.settings.sender_emails
+        label = self.settings.move_to_mailbox_name if self.settings.move_emails_to_mailbox else None
+        return build_search_query(self.settings.sender_emails, label)
 
-        # Build sender query
-        if len(senders) == 1:
-            sender_query = f'from:{senders[0]}'
-        else:
-            # Multiple senders: OR syntax
-            or_parts = ' OR '.join(f'from:{sender}' for sender in senders)
-            sender_query = f'({or_parts})'
-
-        # Only look for unread emails (we mark as read after processing)
-        # This prevents reprocessing the same emails
-        base_query = f'{sender_query} is:unread'
-
-        # Also exclude emails that already have the processed label (belt and suspenders)
-        if self.settings.move_emails_to_mailbox:
-            label_name = self.settings.move_to_mailbox_name
-            return f'{base_query} -label:{label_name}'
-
-        return base_query
+    def _processed_label_id(self) -> Optional[str]:
+        """Label ID processed emails are moved to, or None to only mark them read."""
+        return self._move_to_label_id if self.settings.move_emails_to_mailbox else None
 
     async def check_for_new_messages(self) -> Optional[list[str]]:
         """Check for new messages from authorized senders.
@@ -385,44 +377,44 @@ class GmailMonitor:
             logger.error("fetch_email_error", message_id=message_id, error=str(e), exc_info=True)
             return None
 
-    async def mark_email_as_processed(self, message_id: str) -> None:
-        """Mark email as read and apply label (Gmail equivalent of IMAP move).
+    async def mark_email_as_processed(self, message_id: str) -> bool:
+        """Mark email as read and move it out of the inbox to the label.
+
+        The label changes come from `processed_label_changes`; this only sends them.
 
         Args:
             message_id: Gmail message ID to mark as processed
+
+        Returns:
+            True if Gmail accepted the change
         """
         if not self.service:
             raise RuntimeError("Gmail API service not connected")
 
+        label_id = self._processed_label_id()
+        body = processed_label_changes(label_id)
+
         try:
-            # Mark as read (remove UNREAD label)
             await self._execute_gmail_api(
                 lambda: self.service.users().messages().modify(
                     userId='me',
                     id=message_id,
-                    body={'removeLabelIds': ['UNREAD']}
+                    body=body
                 )
             )
-
-            if self.settings.move_emails_to_mailbox and self._move_to_label_id:
-                # Apply cached label
-                await self._execute_gmail_api(
-                    lambda: self.service.users().messages().modify(
-                        userId='me',
-                        id=message_id,
-                        body={'addLabelIds': [self._move_to_label_id]}
-                    )
-                )
-                logger.debug("email_processed_and_labeled",
-                            message_id=message_id,
-                            label=self.settings.move_to_mailbox_name)
-            else:
-                logger.debug("email_marked_as_read", message_id=message_id)
-
         except HttpError as e:
             logger.error("mark_email_failed", message_id=message_id, error=str(e))
+            return False
         except Exception as e:
             logger.error("mark_email_error", message_id=message_id, error=str(e), exc_info=True)
+            return False
+
+        logger.info(
+            "email_marked_processed",
+            message_id=message_id,
+            moved_to=self.settings.move_to_mailbox_name if label_id else None,
+        )
+        return True
 
     async def _get_or_create_label(self, label_name: str) -> Optional[str]:
         """Get or create a Gmail label.
@@ -501,29 +493,32 @@ class GmailMonitor:
 
         try:
             request = self.email_processor.parse_request(raw_email)
+            disposition = decide_disposition(
+                request, self.email_processor.is_from_authorized_sender(raw_email)
+            )
+            logger.info(
+                "email_disposition",
+                message_id=message_id,
+                disposition=disposition.value,
+                kind=request.kind.value if request else None,
+            )
 
-            if request is None:
-                if self.email_processor.is_from_authorized_sender(raw_email):
-                    await self.mark_email_as_processed(message_id)
-                    logger.info("email_not_handled_marked_processed", message_id=message_id)
-                else:
-                    logger.info("email_not_handled_left_unread", message_id=message_id)
+            if disposition is Disposition.LEAVE_UNREAD:
                 return None
 
-            # Mark emails as processed even without a link, to prevent re-processing
+            # Processed emails are moved even without a link, so they aren't fetched again
             await self.mark_email_as_processed(message_id)
 
-            if request.link:
-                logger.info(
-                    "verification_link_found",
-                    message_id=message_id,
-                    kind=request.kind.value,
-                    link=redact_url(request.link),
-                )
-                return request
+            if disposition is Disposition.MARK_PROCESSED:
+                return None
 
-            logger.info("no_link_in_email", message_id=message_id, kind=request.kind.value)
-            return None
+            logger.info(
+                "verification_link_found",
+                message_id=message_id,
+                kind=request.kind.value,
+                link=redact_url(request.link),
+            )
+            return request
 
         except Exception as e:
             logger.error("email_processing_failed", message_id=message_id, error=str(e), exc_info=True)
